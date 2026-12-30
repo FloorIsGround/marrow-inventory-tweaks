@@ -1,0 +1,108 @@
+namespace inventory_tweaks
+
+// Queried once on entry. No catalog walk in the frame loop.
+priv fn sort_label() -> str needs { marrow.Input } {
+    let id = item_hash("key.inventory-tweaks.sort")
+    let count = marrow.Input.keybind_count()
+    let page = [marrow.keybind_info_empty(); 16]
+    let buf = [0u8; 128]
+    let start = 0u32
+    while start < count {
+        let amount = marrow.Input.keybinds(start, mut page)
+        if amount == 0 || amount > 16 { break }
+        for i in 0u32..amount {
+            if page[i.to_u64()].id_hash != id { continue }
+            let n = marrow.Input.keybind_text(start + i, marrow.KEYBIND_TEXT_KEY_LABEL, mut buf)
+            if n == 0 || n > 128 { return "Sort key" }
+            return std.text.from_utf8_slice(buf[0u64..n.to_u64()]) ?? "Sort key"
+        }
+        start += amount
+    }
+    "Sort key"
+}
+
+priv fn draw_keys(c: Client, w: f32, bottom: f32) needs { marrow.Ui } {
+    centered("title", "Shortcuts help", w, 20.0f32, WHITE)
+    let narrow = w < 452.0f32
+    let x = if narrow { 10.0f32 } else { 30.0f32 }
+    let v = if narrow { w * 0.5f32 } else { 210.0f32 }
+    let top = if narrow { 36.0f32 } else { 48.0f32 }
+    let viewbox = marrow.rect(0.0f32, top, w, bottom - top - 4.0f32)
+    let y = top - marrow.Ui.scroll_offset("keys", viewbox, 140.0f32, viewbox.h, 24.0f32)
+    let key = c.config.sort_label
+    let empty = if narrow { "Modifier + Right click" } else { "Use right click instead of left click" }
+    let middle = if c.client_sort { "ClientSort" } else if c.prefs.middle { "Middle click" } else { "OFF" }
+    if !c.prefs.shortcuts { centered("compat", "Modified clicks are off", w, 5.0f32, NOTE) }
+    else if c.mouse_tweaks { centered("compat", "Mouse Tweaks handles Shift drags and scrolling", w, 5.0f32, NOTE) }
+    let names = ["Move one stack", "", "", "Move one item", "Move all of the same type", "Move everything",
+        "Move to hotbar", "Move to empty slot", "Sort under cursor", "Sort inventory", "Select profile"]
+    let keys = ["Shift + Click", "W / Up + Click", "S / Down + Click", "Ctrl + Click", "Ctrl + Shift + Click",
+        "Space + Click", "1-9 + Click", empty, middle, key.clone(), "1-9 + $key"]
+    marrow.Ui.push_clip(viewbox)
+    for i in 0u64..11u64 {
+        if i == 6 || i == 9 { y += 7.0f32 }
+        let color = if i >= 9 { 0x88ffffffu32 } else if i >= 6 { 0x00ff33ffu32 }
+            else { 0xffff00ffu32 }
+        label("name-$i", names[i], x, y, v - x - 4.0f32, false, WHITE)
+        label("key-$i", keys[i], v, y, w - v - 5.0f32, false, color)
+        y += 12.0f32
+    }
+    marrow.Ui.pop_clip()
+}
+
+priv fn draw_help(c: Client, w: f32, bottom: f32) needs { marrow.Ui, marrow.Input } {
+    centered("title", "Inventory Tweaks help", w, 20.0f32, WHITE)
+    let width = std.num.min(w - 40.0f32, 400.0f32)
+    let x = ((w - width) * 0.5f32).to_i32().to_f32()
+    let area = marrow.rect(x, 44.0f32, width, bottom - 60.0f32)
+    let chest = if c.client_sort { "In a chest, use ClientSort's sort buttons." }
+        else if c.prefs.buttons { "In a chest, Z sorts, II groups in columns and = in rows." }
+        else if c.prefs.middle { "Middle click inside a chest to sort its contents." }
+        else { "Turn on chest buttons or middle click to sort chests." }
+    let lines = [
+        "Sorting",
+        "Press the sort key (default R) in survival or adventure.",
+        chest,
+        "Empty your cursor first. Click again to interrupt a sort.",
+        "Rules",
+        "A to C mark bag rows. D is the hotbar. Columns run 1 to 9.",
+        "D LOCKED pins the hotbar. D1 pickaxe fills its first slot.",
+        "A9 FROZEN leaves a slot alone. 1 sword fills from below.",
+        "A1-B3v food fills a box by columns. Add r to reverse.",
+        "Start a profile with a name ending in a colon, like Mine:",
+        "Hold the sort key to cycle profiles, or hold 1-9 and sort.",
+        "Item tree",
+        "Write camp = torch apple to group items in that order.",
+        "Then try A camp in your rules. Namespaced IDs work too.",
+        "Auto-refill",
+        "Use the last item or break a tool with a spare in your bag.",
+        "Repair-friendly refill swaps tools below five uses.",
+        "Other mods",
+        "ClientSort takes the chest controls and middle click.",
+        "Mouse Tweaks keeps drags, Shift moves and wheel gestures.",
+        "Unofficial port of Inventory Tweaks 1.63"
+    ]
+    let total = lines.len().to_f32() * 10.0f32 + 25.0f32
+    if marrow.Input.key_just_pressed(marrow.KEY_HOME) { marrow.Ui.set_scroll_offset("help", 0.0f32) }
+    if marrow.Input.key_just_pressed(marrow.KEY_END) { marrow.Ui.set_scroll_offset("help", total) }
+    let offset = marrow.Ui.scroll_offset("help", area, total, area.h, 30.0f32)
+    if total > area.h {
+        let thumb = std.num.max(8.0f32, area.h * area.h / total)
+        let pos = offset * (area.h - thumb) / (total - area.h)
+        fill(x + width + 5.0f32, area.y, 3.0f32, area.h, 0x101010aau32)
+        fill(x + width + 5.0f32, area.y + pos, 3.0f32, thumb, NOTE)
+    }
+    let y = area.y - offset
+    marrow.Ui.push_clip(area)
+    for i in 0u64..lines.len() {
+        let heading = i == 0 || i == 4 || i == 11 || i == 14 || i == 17 || i == 20
+        if heading && i != 0 { y += 5.0f32 }
+        // Show only complete lines, keeping a section heading with its first line.
+        let block = if heading && i != 20 { 20.0f32 } else { 10.0f32 }
+        if y >= area.y && y + block <= area.y + area.h {
+            label("guide-$i", lines[i], x, y, width, false, if heading { 0xffffa0ffu32 } else { WHITE })
+        }
+        y += 10.0f32
+    }
+    marrow.Ui.pop_clip()
+}

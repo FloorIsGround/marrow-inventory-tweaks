@@ -1,0 +1,212 @@
+namespace inventory_tweaks
+
+@derive(Copy, Eq)
+priv enum Page { Main, More, Keys, Rules, Tree, Help }
+
+priv struct Editor {
+    page: Page = .Main
+    draft: str = ""
+    original: str = ""
+    error: str = ""
+    sort_label: str = ""
+    confirm: u8 = 0
+    revision: u64 = 0
+    focus: u64 = 0
+    count: u64 = 0
+    index: u64 = 0
+    activate: bool = false
+}
+
+priv fn editor() -> Editor { Editor {} }
+
+priv fn open_settings(mut c: Client) needs { marrow.Ui } {
+    c.config = editor()
+    c.run = .None
+    c.pickup = .None
+    c.refill = Refill {}
+    let _ = marrow.Ui.open_local_screen_ex(SCREEN, marrow.SCREEN_FLAG_ALLOW_OVER_MENU | marrow.SCREEN_FLAG_NO_OVERLAYS)
+}
+
+priv fn return_to_main(mut e: Editor) {
+    if e.page is .Rules | .Tree && e.draft != e.original && e.confirm != 1 {
+        e.confirm = 1
+        return
+    }
+    e = editor()
+}
+
+// Esc on a child page belongs to that page. Let Minecraft restore the live
+// parent on the main page, including when the server has closed the menu.
+pub fn on_input() needs { marrow.Input, marrow.Core, marrow.Ui } {
+    if !marrow.Ui.gui_screen_open() { return }
+    let .Some(ev) = marrow.Input.raw_event() else { return }
+    if ev.kind != marrow.RAW_INPUT_KEY { return }
+    if marrow.Ui.gui_screen_id() != SCREEN.to_u32() {
+        container_key(ev)
+        return
+    }
+    if ev.action != marrow.RAW_INPUT_ACTION_PRESS || ev.code != marrow.KEY_ESCAPE.to_i32() { return }
+    let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
+    defer marrow.state_release(move lease)
+    if !(lease.value.config.page is .Main) {
+        marrow.Core.cancel_event()
+        return_to_main(mut lease.value.config)
+    }
+}
+
+priv const WHITE: u32 = 0xffffffffu32
+priv const NOTE: u32 = 0xaaaaaaffu32
+
+priv fn label(id: str, text: str, x: f32, y: f32, width: f32, centered: bool, color: u32) needs { marrow.Ui } {
+    if text.is_empty() || width < 1.0f32 { return }
+    let pixels = marrow.Ui.measure_text(text, 0, 1.0f32, 0)
+    let scale = if pixels > width { width / pixels } else { 1.0f32 }
+    let offset = if centered { ((width - pixels * scale) * 0.5f32).to_i32().to_f32() } else { 0.0f32 }
+    marrow.Ui.glyph_run(id, text, x + offset, y, 0, scale, color, marrow.GLYPH_FLAG_SHADOW)
+}
+
+priv fn centered(id: str, text: str, w: f32, y: f32, color: u32) needs { marrow.Ui } {
+    label(id, text, 4.0f32, y, w - 8.0f32, true, color)
+}
+
+priv fn button(mut e: Editor, id: str, text: str, x: f32, y: f32, width: f32, enabled: bool, hint: str)
+    -> bool needs { marrow.Ui } {
+    let r = marrow.rect(x, y, width, 20.0f32)
+    let m = marrow.Ui.sense_ex(id, .Button, text, 0.0f32, false, enabled, r)
+    if enabled { e.index += 1u64 }
+    let focused = enabled && e.focus != 0 && e.focus == e.index
+    let hot = enabled && (m.hovered || focused)
+    let face = if !enabled { 0x2d2d2dffu32 } else if hot { 0x7e88bfffu32 } else { 0x6f6f6fffu32 }
+    let ink = if !enabled { 0xa0a0a0ffu32 } else if hot { 0xffffa0ffu32 } else { 0xe0e0e0ffu32 }
+    fill(x, y, width, 20.0f32, 0x000000ffu32)
+    fill(x + 1.0f32, y + 1.0f32, width - 2.0f32, 18.0f32, if enabled { 0x565656ffu32 } else { face })
+    if enabled {
+        fill(x + 1.0f32, y + 1.0f32, width - 3.0f32, 17.0f32, if hot { 0xb2b9f4ffu32 } else { NOTE })
+    }
+    fill(x + 2.0f32, y + 2.0f32, width - 4.0f32, 16.0f32, face)
+    label("$id-label", text, x + 3.0f32, y + 6.0f32, width - 6.0f32, true, ink)
+    if !hint.is_empty() && (m.hovered || (!enabled && marrow.Ui.hit_test(r))) && (m.hover_ms >= 400 || !enabled) {
+        marrow.Ui.tooltip("$id-hint", hint)
+    }
+    if enabled && m.clicked { e.focus = 0 }
+    enabled && (m.clicked || (focused && e.activate))
+}
+
+priv fn toggle(mut e: Editor, key: str, name: str, value: bool, x: f32, y: f32, width: f32,
+    managed: bool, hint: str) -> bool needs { marrow.Ui, marrow.Save } {
+    let word = if managed { "ClientSort" } else if value { "ON" } else { "OFF" }
+    if button(mut e, key, "$name: $word", x, y, width, !managed, if managed { "Handled by ClientSort" } else { hint }) {
+        marrow.Save.cfg_set(key, if value { "false" } else { "true" })
+        return !value
+    }
+    value
+}
+
+priv fn main_buttons(mut c: Client, w: f32, h: f32, top: f32) needs { marrow.Ui, marrow.Save, marrow.Input } {
+    let small = w < 320.0f32 || h < 240.0f32
+    let center = (w * 0.5f32).to_i32().to_f32()
+    let left = center - 155.0f32
+    let right = center + 5.0f32
+    let half = 150.0f32
+    let wide = center - 100.0f32
+    let width = 200.0f32
+    let y = top
+    let y2 = top
+    let y3 = y + 96.0f32
+    if small {
+        width = std.num.min(w - 20.0f32, 200.0f32)
+        wide = center - width * 0.5f32
+        left = wide
+        right = wide
+        half = width
+        let area = marrow.rect(0.0f32, 34.0f32, w, h - 62.0f32)
+        y = area.y - marrow.Ui.scroll_offset("options", area, 192.0f32, area.h, 24.0f32)
+        y2 = y + 48.0f32
+        y3 = y + 120.0f32
+        marrow.Ui.push_clip(area)
+    }
+    c.prefs.repair = toggle(mut c.config, "repair", "Repair-friendly refill", c.prefs.repair, left, y, half, false,
+        "Swap tools below five uses when auto-refill is on.")
+    if button(mut c.config, "more", "More options...", left, y + 24.0f32, half, true, "") { c.config.page = .More }
+    c.prefs.shortcuts = toggle(mut c.config, "shortcuts", "Shortcuts", c.prefs.shortcuts, right, y2, half - 20.0f32,
+        false, "Use modified clicks to move items between sections.")
+    if button(mut c.config, "keys", "?", right + half - 20.0f32, y2, 20.0f32, true, "Show shortcuts") {
+        c.config.page = .Keys
+        c.config.sort_label = sort_label()
+    }
+    c.prefs.refill = toggle(mut c.config, "refill", "Auto-refill", c.prefs.refill, right, y2 + 24.0f32, half, false,
+        "Replace a used-up stack or broken tool from your inventory.")
+    c.prefs.middle = toggle(mut c.config, "middle", "Middle click", c.prefs.middle, right, y2 + 48.0f32, half,
+        c.client_sort, "Sort the section under the pointer.")
+    if button(mut c.config, "rules", "Edit sorting rules...", wide, y3, width, true, "") { edit(mut c.config, .Rules) }
+    if button(mut c.config, "tree", "Edit item tree...", wide, y3 + 24.0f32, width, true, "") { edit(mut c.config, .Tree) }
+    if button(mut c.config, "help", "Help...", wide, y3 + 48.0f32, width, true, "") {
+        marrow.Ui.set_scroll_offset("help", 0.0f32)
+        c.config.page = .Help
+    }
+    if small { marrow.Ui.pop_clip() }
+    else if c.invalid {
+        centered("error", "Fix the saved rules or tree to unlock player slots.", w, top + 76.0f32, 0xff5555ffu32)
+    }
+}
+
+priv fn more_buttons(mut c: Client, w: f32, h: f32, top: f32) needs { marrow.Ui, marrow.Save } {
+    centered("policy", "Some servers restrict sorting and auto-refill.", w, 40.0f32, NOTE)
+    centered("policy2", "Check their rules before playing.", w, 50.0f32, NOTE)
+    let center = (w * 0.5f32).to_i32().to_f32()
+    let small = w < 320.0f32 || h < 240.0f32
+    let width = if small { std.num.min(w - 20.0f32, 200.0f32) } else { 150.0f32 }
+    let left = if small { center - width * 0.5f32 } else { center - 155.0f32 }
+    let right = if small { left } else { center + 5.0f32 }
+    let y = std.num.max(64.0f32, top + 24.0f32)
+    c.prefs.sound = toggle(mut c.config, "sound", "Enable sound", c.prefs.sound, left, y, width, false,
+        "Play a click when sorting, moving or refilling.")
+    let y2 = if small { y + 48.0f32 } else { y }
+    c.prefs.equip = toggle(mut c.config, "equip", "Auto-equip armor", c.prefs.equip, left, y + 24.0f32,
+        width, false, "Sort in your inventory to fill empty armor slots.")
+    c.prefs.pickup = toggle(mut c.config, "pickup", "Sort on pickup", c.prefs.pickup, right, y2, width, false,
+        "Move new pickups to empty slots matching your rules.")
+    c.prefs.buttons = toggle(mut c.config, "buttons", "Chest buttons", c.prefs.buttons, right,
+        y2 + 24.0f32, width, c.client_sort, "Show default, columns and rows in chests.")
+}
+
+priv fn draw_settings(mut c: Client) needs { marrow.Save, marrow.Ui, marrow.Input } {
+    let (w, h) = marrow.Ui.viewport()
+    if w < 80.0f32 || h < 100.0f32 { return }
+    fill(0.0f32, 0.0f32, w, h, 0x000000aau32)
+    let page = c.config.page
+    let top = (h / 6.0f32).to_i32().to_f32()
+    let center = (w * 0.5f32).to_i32().to_f32()
+    let bottom = if w < 320.0f32 || h < 240.0f32 { h - 24.0f32 } else { top + 168.0f32 }
+    let width = std.num.min(w - 20.0f32, 200.0f32)
+    c.config.index = 0
+    c.config.activate = false
+    if page is .Tree | .Rules {
+        draw_editor(mut c, w, h)
+        return
+    }
+    if marrow.Input.key_just_pressed(marrow.KEY_TAB) && c.config.count > 0 {
+        if (marrow.Input.mods_mask() & marrow.MOD_SHIFT) == 0 {
+            c.config.focus = c.config.focus % c.config.count + 1u64
+        } else if c.config.focus <= 1 {
+            c.config.focus = c.config.count
+        } else { c.config.focus -= 1u64 }
+    }
+    c.config.activate = marrow.Input.key_just_pressed(marrow.KEY_ENTER) || marrow.Input.key_just_pressed(marrow.KEY_SPACE)
+    if page is .Main | .More {
+        centered("title", "Inventory and chests settings", w, 20.0f32, WHITE)
+        if page is .Main { main_buttons(mut c, w, h, top) } else { more_buttons(mut c, w, h, top) }
+    } else if page is .Keys {
+        draw_keys(c, w, bottom)
+    } else {
+        draw_help(c, w, bottom)
+    }
+    if button(mut c.config, "done", "Done", center - width * 0.5f32, bottom, width, true, "") {
+        if page is .Main { let _ = marrow.Ui.close_local_screen() } else { return_to_main(mut c.config) }
+    }
+    if c.config.page != page {
+        c.config.focus = 0
+        c.config.count = 0
+        marrow.Ui.set_focus(0)
+    } else { c.config.count = c.config.index }
+}

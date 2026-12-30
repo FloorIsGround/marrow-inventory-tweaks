@@ -1,0 +1,176 @@
+namespace inventory_tweaks
+
+@derive(Copy, Eq, Show)
+priv enum Shortcut { None, One, Stack, AllSame, Everything, ToBelt { index: u64 } }
+
+@derive(Copy, Eq, Show)
+priv enum Direction { Auto, Up, Down }
+
+@derive(Copy, Eq, Show)
+priv struct Keys {
+    shift: bool = false
+    ctrl: bool = false
+    alt: bool = false
+    space: bool = false
+    right: bool = false
+    number: u64 = 0
+    direction: Direction = .Auto
+}
+
+priv fn shortcut(keys: Keys, mouse_tweaks: bool) -> Shortcut {
+    // No automated throwing. Leave plain clicks, ordinary shift moves and drag
+    // handling to vanilla. Mouse Tweaks also owns right-button shift drags.
+    if keys.alt { return .None }
+    if keys.number >= 1 && keys.number <= 9 { return .ToBelt { index: keys.number - 1u64 } }
+    if keys.space { return .Everything }
+    if keys.ctrl && keys.shift { return .AllSame }
+    if keys.ctrl { return .One }
+    if !(keys.direction is .Auto) || (keys.right && keys.shift && !mouse_tweaks) { return .Stack }
+    .None
+}
+
+priv fn transfer_bounds(src: u64, size: u64, direction: Direction) -> (u64, u64) {
+    if size == PLAYER {
+        return if src < BELT { (BELT, PLAYER) } else { (0u64, BELT) }
+    }
+    if src >= PLAYER {
+        if direction is .Up { return (BELT, PLAYER) }
+        if direction is .Down { return (0u64, BELT) }
+        return (0u64, PLAYER)
+    }
+    if src < BELT && direction is .Down { return (BELT, PLAYER) }
+    if src >= BELT && direction is .Up { return (0u64, BELT) }
+    (PLAYER, size)
+}
+
+priv fn send_stack(mut p: Plan, src: u64, lo: u64, hi: u64, single: bool, empty_only: bool) {
+    if !empty_only {
+        for dst in lo..hi {
+            if p.after[src].count == 0 { return }
+            if same(p.after[src], p.after[dst]) && transfer(mut p, src, dst, single, false) && single { return }
+        }
+    }
+    if p.after[src].count == 0 { return }
+    for dst in lo..hi {
+        if p.after[dst].count == 0 && transfer(mut p, src, dst, single, false) { return }
+    }
+}
+
+priv fn plan_shortcut(mut p: Plan, src: u64, action: Shortcut, direction: Direction, empty_only: bool) {
+    let size = p.after.len()
+    if size < PLAYER || src >= size || p.blocked[src] || p.after[src].count == 0 || action is .None { return }
+    if action is .ToBelt { index } {
+        if index < 9 { let _ = transfer(mut p, src, BELT + index, false, true) }
+        return
+    }
+    let (lo, hi) = transfer_bounds(src, size, direction)
+    if action is .One | .Stack {
+        send_stack(mut p, src, lo, hi, action is .One, empty_only)
+        return
+    }
+    let picked = p.after[src]
+    let start = if src >= PLAYER { PLAYER } else if src >= BELT { BELT } else { 0u64 }
+    let end = if src >= PLAYER { size } else if src >= BELT { PLAYER } else { BELT }
+    for i in start..end {
+        if p.blocked[i] || p.after[i].count == 0 { continue }
+        if action is .AllSame && !same(picked, p.after[i]) { continue }
+        send_stack(mut p, i, lo, hi, false, empty_only)
+    }
+}
+
+// A middle press inside the portable grid compacts the four inputs. The
+// result is not represented in the plan. A regular player sort first puts
+// ingredients back into unlocked space, leaving overflow in the grid.
+priv fn sort_grid(mut p: Plan, db: Catalog, tree: Tree) {
+    if p.after.len() != PLAYER + 4u64 { return }
+    let reserved = p.blocked.clone()
+    merge_range(mut p, PLAYER, p.after.len(), reserved)
+    for dst in PLAYER..p.after.len() {
+        if reserved[dst] { continue }
+        let src = best_in(db, tree, p, reserved, dst, p.after.len(), "")
+        if src == p.after.len() { break }
+        if src != dst { let _ = transfer(mut p, src, dst, false, true) }
+        reserved[dst] = true
+    }
+}
+
+priv fn clear_grid(mut p: Plan, profile: Profile) {
+    if p.after.len() != PLAYER + 4u64 { return }
+    for src in PLAYER..p.after.len() {
+        if p.blocked[src] { continue }
+        for dst in 0u64..PLAYER {
+            if p.after[src].count == 0 { break }
+            if same(p.after[dst], p.after[src]) { let _ = transfer(mut p, src, dst, false, false) }
+        }
+        for dst in 0u64..PLAYER {
+            if p.after[src].count == 0 { break }
+            if profile.locks[dst] == 0 && p.after[dst].count == 0 { let _ = transfer(mut p, src, dst, false, false) }
+        }
+    }
+}
+
+@derive(Eq, Show)
+priv struct Refill {
+    slot: u64 = PLAYER
+    last: Pile = Pile {}
+    armed: u8 = 0
+    pending: Pile = Pile {}
+    settle: u8 = 0
+}
+
+// A use or attack must be witnessed near the depletion. A screen, change of
+// player, dimension, selected slot, drop or offhand swap discards that intent.
+// Two stable samples leave time for a bucket, bottle or server correction.
+priv fn observe(mut watch: Refill, slot: u64, hand: Pile, used: bool, attack: bool, repair: bool) -> Option<Pile> {
+    if watch.slot != slot {
+        watch = Refill { slot, last: hand }
+    }
+    let prev = watch.last
+    watch.last = hand
+    if used || (attack && prev.durability != 0) { watch.armed = 8 }
+    else if watch.armed > 0 { watch.armed -= 1u8 }
+    if hand.count != 0 {
+        watch.pending = Pile {}
+        if repair && watch.armed > 0 && hand.key == prev.key && hand.durability > 5
+            && hand.damage > prev.damage && hand.damage > hand.durability - 5u32 {
+            watch.armed = 0
+            return .Some(hand)
+        }
+        if hand.key != prev.key && prev.count > 0 { watch.armed = 0 }
+        return .None
+    }
+    if prev.count == 1 && watch.armed > 0 {
+        watch.pending = prev
+        watch.settle = 2
+        watch.armed = 0
+    } else if watch.pending.count != 0 {
+        if watch.settle > 0 { watch.settle -= 1u8 }
+        if watch.settle == 0 {
+            let item = watch.pending
+            watch.pending = Pile {}
+            return .Some(item)
+        }
+    }
+    .None
+}
+
+priv fn spare(slots: [Pile], profile: Profile, dst: u64, need: Pile, repair: bool) -> Option<u64> {
+    if slots.len() < PLAYER || !in_belt(dst) || profile.frozen[dst] || need.count != 1 || need.key == 0 { return .None }
+    let occupied = slots[dst].count > 0
+    if occupied && (!repair || slots[dst] != need || need.durability <= 5 || need.damage <= need.durability - 5u32) {
+        return .None
+    }
+    let best = PLAYER
+    for i in 0u64..PLAYER {
+        let v = slots[i]
+        if i == dst || profile.frozen[i] || v.key != need.key || v.count == 0 || v.count > v.limit
+            || v.damage > v.durability || v.limit != need.limit || v.durability != need.durability { continue }
+        if need.durability > 0 {
+            if repair && (v.durability <= 5 || v.damage > v.durability - 5u32) { continue }
+            if best == PLAYER || v.damage > slots[best].damage { best = i }
+        } else if same(v, need) && (best == PLAYER || v.count < slots[best].count) {
+            best = i
+        }
+    }
+    if best == PLAYER { .None } else { .Some(best) }
+}

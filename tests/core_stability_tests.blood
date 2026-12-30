@@ -1,0 +1,54 @@
+namespace inventory_tweaks
+
+@timeout(ms: 10000)
+test "second player sort is stable when hotbar locked" (seed: u64, mut tape: std.Tape) {
+    let db = make_db()
+    let defaults = ["D LOCKED", "D LOCKED\nD1 sword\nC9 FROZEN\nA1-C2v block\nB4 FROZEN", "D LOCKED\nD3 food\nD1 stone\nA3 torch\n4r resource\nCr dirt"]
+    let profiles = parse_rules(defaults[seed % 3u64])
+    let profile = profiles.sets[0]
+    let tree = new_tree()
+    let cells = player_slots()
+    for i in 0u64..PLAYER {
+        if seed % 2u64 == 0 && tape.pick(3) == 0 { continue }
+        let k = 1u64 + tape.pick(12)
+        cells[i] = if k >= 7 && k <= 10 {
+            tool(k, tape.pick(251).to_u32())
+        } else { Pile { identity: tape.pick(3), ..pile(k, 1u32 + tape.pick(64).to_u32()) } }
+    }
+    let p = plan_for(move cells, profile)
+    sort_player(mut p, db, tree, profile)
+    assert simulate_clicks(p)
+    let q = plan_for(move p.after, profile)
+    sort_player(mut q, db, tree, profile)
+    assert q.after == q.before && q.steps.is_empty()
+}
+
+@timeout(ms: 10000)
+test "repeated chest sorts hit every requested cell" (seed: u64, mut tape: std.Tape) {
+    let db = make_db()
+    let profile = new_profile("Default")
+    let tree = new_tree()
+    let size = PLAYER + (1u64 + tape.pick(6)) * 9u64
+    let cells = Vec.filled<Pile>(size, Pile {})
+    for i in PLAYER..size {
+        if seed % 2u64 == 0 && tape.pick(3) == 0 { continue }
+        let k = 1u64 + tape.pick(6)
+        cells[i] = Pile { identity: tape.pick(3), ..pile(k, 1u32 + tape.pick(64).to_u32()) }
+    }
+    let sample = plan_for(cells.clone(), profile)
+    let p = plan_for(move cells, profile)
+    let modes = [SortMode.Default, SortMode.Columns, SortMode.Rows]
+    let mode = modes[seed % 3u64]
+    let blocked = sample.blocked.clone()
+    merge_range(mut sample, PLAYER, size, blocked)
+    let ordered = chest_order(db, tree, sample)
+    let targets = arrange_chest(ordered, size - PLAYER, mode)
+    sort_chest(mut p, db, tree, mode)
+    assert simulate_clicks(p)
+    for i in PLAYER..size {
+        assert p.after[i] == targets[i - PLAYER]
+    }
+    let q = plan_for(move p.after, profile)
+    sort_chest(mut q, db, tree, mode)
+    assert q.after == q.before && q.steps.is_empty()
+}

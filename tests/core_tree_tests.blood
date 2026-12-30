@@ -1,0 +1,30 @@
+namespace inventory_tweaks
+
+test "named subtrees and ordered aliases" {
+    let db = new_catalog()
+    let a = item_hash("minecraft:apple")
+    let b = item_hash("minecraft:torch")
+    let c = item_hash("minecraft:wooden_sword")
+    remember(mut db, a, "minecraft:apple", false, true)
+    remember(mut db, b, "minecraft:torch", true, false)
+    remember(mut db, c, "minecraft:wooden_sword", false, false)
+    let t = parse_tree("<stuff>\n<camp><redFruit id=\"apple\"/><lamp id='minecraft:torch'/></camp>\n</stuff>\nspare = other:torch, torch")
+    assert t.bad_line == 0
+    assert matches_word(db, t, a, "camp")
+    assert matches_word(db, t, a, "redfruit")
+    assert !matches_word(db, t, a, "spare")
+    assert matches_word(db, t, b, "lamp")
+    assert matches_word(db, t, b, "spare")
+    assert matches_word(db, t, c, "woodsword")
+    assert matches_word(db, t, c, "sword")
+    assert matches_word(db, t, a, "ediblefood")
+    assert matches_word(db, t, b, "block")
+    assert t.order.get(a)? == 0 && t.order.get(b)? == 1
+}
+
+test "unsupported tree attributes and unbalanced groups are rejected" {
+    assert parse_tree("<stuff treeVersion=\"1.2\"><leaf id=\"apple\"/></stuff>").bad_line == 0
+    for raw in ["<a/>", "<a/> <b/>", "<item />", "<🍎/>", "<camp>", "<camp></food>", "empty =", "<item id=\"x\" damage=\"4\"/>", "</>", "a = :", "a b = test", "<stuff arbitrary=\"x\"></stuff>", "<t></t!>"] {
+        assert parse_tree(raw).bad_line > 0
+    }
+}

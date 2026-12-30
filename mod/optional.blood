@@ -1,0 +1,77 @@
+namespace inventory_tweaks
+
+priv struct Pickup {
+    observed: Snapshot
+    src: u64
+    deadline: u64
+}
+
+// The take-item packet is an intent signal for an opted-in player. Ignore
+// partial pickups, other players, menus and overlapping actions.
+pub fn on_client_item_pickup(ev: marrow.ItemPickupTakenEvent) needs { marrow.Core, marrow.WorldRead, marrow.Ui } {
+    if !marrow.item_pickup_taken_is_local_player(ev) || ev.remaining != 0 || ev.taken == 0 { return }
+    let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
+    defer marrow.state_release(move lease)
+    if !lease.value.loaded || !lease.value.prefs.pickup || lease.value.run is .Some(_)
+        || marrow.Ui.gui_screen_open() { return }
+    let .Some(snap) = snapshot(false) else { return }
+    let .Some(src) = pickup_slot(snap.contents, ev.item_hash, ev.meta_id.to_u64(), ev.taken) else { return }
+    lease.value.pickup = .Some(Pickup { observed: move snap, src, deadline: marrow.Core.monotonic_ns() + 500_000_000u64 })
+}
+
+priv fn handle_pickup(mut c: Client) needs { marrow.Core, marrow.WorldRead, marrow.Data, marrow.Ui } {
+    let .Some(p) = std.mem.replace(mut c.pickup, .None) else { return }
+    if !c.prefs.pickup || c.invalid || c.run is .Some(_)
+        || marrow.Core.monotonic_ns() > p.deadline || marrow.Ui.gui_screen_open() { return }
+    let s = p.observed.session
+    if !(s.area is .Closed) || s.world != c.epoch || s.dimension != c.dimension { return }
+    if !describe(mut c.db, p.observed.contents) { return }
+    let profile = c.profiles.sets[c.selected]
+    let plan = plan_for(move p.observed.contents, profile)
+    route_pickup(mut plan, p.src, profile, c.db, c.tree)
+    queue(mut c, s, move plan, false)
+}
+
+// A manual sort in the open survival inventory can opt into filling *empty*
+// armor slots. Use vanilla quick-move after checking the live equipment slot.
+// Never remove gear, equip an unidentified item or put binding gear on a player.
+priv fn equip_empty(c: Client, s: Session, slots: [Pile]) needs { marrow.Ui, marrow.MenuWrite } {
+    if !(s.area is .Craft) || s.container != 0 || !c.prefs.equip || c.invalid { return }
+    let meta = [marrow.menu_slot_meta_empty(); 46]
+    let extra = [marrow.menu_slot_meta_ex_empty(); 46]
+    let stacks = [marrow.stack_handle_empty(); 46]
+    if marrow.Ui.menu_slot_meta(mut meta) != 46 || marrow.Ui.menu_slot_meta_ex(mut extra) != 46
+        || marrow.Ui.menu_slots(mut stacks) != 46 { return }
+    let profile = c.profiles.sets[c.selected]
+    let best = [PLAYER; 4]
+    let ranks = [0u32; 4]
+    for i in 0u64..PLAYER {
+        let v = slots[i]
+        if profile.frozen[i] || profile.locks[i] != 0 || v.limit != 1 || v.count != 1 { continue }
+        let .Some(kind) = c.db.kinds.get_view(v.key) else { continue }
+        if kind.rank < 300 || kind.rank >= 400 { continue }
+        let a = menu_index(s, i).to_u32()
+        let .Some(d) = marrow.Ui.menu_item_details(a) else { continue }
+        if (d.flags & (marrow.ITEM_FLAG_PREVENT_ARMOR_CHANGE | marrow.ITEM_FLAG_HAS_OTHER
+            | marrow.ITEM_FLAG_GLIDER | marrow.ITEM_FLAG_HIDE_TOOLTIP)) != 0 { continue }
+        let piece = marrow.item_equippable_slot(d.flags)
+        let rank = armor_rank(kind.id, piece)
+        if rank == 0 { continue }
+        let k = piece.to_u64() - 1u64
+        if ranks[k] > rank || (ranks[k] == rank && slots[best[k]].damage <= v.damage) { continue }
+        let dst = 5u64 + k
+        let m = meta[dst]
+        let x = extra[dst]
+        if !interactive(m) || (m.flags & marrow.MENU_SLOT_FLAG_PLAYER_INV) == 0 ||
+            m.section != marrow.MENU_SLOT_SECTION_EQUIPMENT || m.max_stack != 1 ||
+            m.container_slot.to_u64() != 39u64 - k || m.eq_id != 0 || stacks[dst].amount != 0 ||
+            x.container_group != extra[9].container_group || x.container_slot != m.container_slot ||
+            x.target_menu_index.to_u64() != dst || (x.flags_ex & marrow.MENU_SLOT_EX_WRAPPED) != 0 ||
+            !marrow.Ui.menu_slot_may_place(dst.to_u32(), a) { continue }
+        ranks[k] = rank
+        best[k] = i
+    }
+    for src in best {
+        if src != PLAYER && !marrow.MenuWrite.menu_click(0, menu_index(s, src), 0, marrow.MENU_CLICK_QUICK_MOVE) { return }
+    }
+}

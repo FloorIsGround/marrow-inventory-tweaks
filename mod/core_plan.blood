@@ -1,0 +1,345 @@
+namespace inventory_tweaks
+
+// The engine only rearranges identified stacks. A slot's address is constant
+// even after its contents change. Index 0..35 is A1..D9, then storage or the
+// four player crafting inputs. Armor, offhand and results have no addresses.
+@derive(Copy, Eq, Show)
+priv struct Pile {
+    key: u64 = 0
+    identity: u64 = 0
+    count: u32 = 0
+    limit: u32 = 0
+    damage: u32 = 0
+    durability: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+priv enum Gesture { Place, Exchange, Merge, Single, Hotbar }
+
+@derive(Copy, Eq, Show)
+priv struct Step {
+    src: u64
+    dst: u64
+    gesture: Gesture
+    // Used by the dispatcher to close the cursor in the same callback.
+    return_rest: bool
+}
+
+priv struct Plan {
+    before: Vec<Pile>
+    after: Vec<Pile>
+    blocked: Vec<bool>
+    steps: Vec<Step>
+}
+
+priv fn plan_for(move contents: Vec<Pile>, p: Profile) -> Plan {
+    let blocked = Vec.filled<bool>(contents.len(), false)
+    for i in 0u64..contents.len() {
+        let v = contents[i]
+        blocked[i] = (i < PLAYER && p.frozen[i]) || v.count > v.limit
+            || (v.count > 0 && v.key == 0) || (v.count == 0 && v.key != 0)
+            || v.limit > 99 || v.damage > v.durability
+    }
+    Plan { before: contents.clone(), after: move contents, blocked: move blocked, steps: Vec.new<Step>() }
+}
+
+priv fn same(a: Pile, b: Pile) -> bool {
+    a.key != 0 && a.key == b.key && a.identity == b.identity &&
+        a.damage == b.damage && a.limit == b.limit && a.durability == b.durability
+}
+
+priv fn in_belt(i: u64) -> bool {
+    i >= BELT && i < PLAYER
+}
+
+// Never manufacture a count, combine components by name, or require a temporary
+// slot. A normal exchange can use the occupied destination as the return path.
+priv fn replay(mut slots: Vec<Pile>, s: Step) {
+    let a = slots[s.src]
+    let b = slots[s.dst]
+    if s.gesture is .Merge | .Single {
+        let space = if b.count == 0 { a.limit } else { b.limit - b.count }
+        let n = if s.gesture is .Single { 1u32 } else { std.num.min(a.count, space) }
+        slots[s.dst] = Pile { count: b.count + n, ..a }
+        slots[s.src] = if n == a.count { Pile {} } else { Pile { count: a.count - n, ..a } }
+    } else {
+        slots[s.src] = b
+        slots[s.dst] = a
+    }
+}
+
+priv fn transfer(mut p: Plan, src: u64, dst: u64, single: bool, swap: bool) -> bool {
+    if src == dst || src >= p.after.len() || dst >= p.after.len()
+        || p.blocked[src] || p.blocked[dst] || p.steps.len() >= 192u64 { return false }
+    let a = p.after[src]
+    let b = p.after[dst]
+    if a.count == 0 { return false }
+    let gesture = Gesture.Place
+    let rest = false
+    if single && a.count > 1 {
+        if b.count != 0 && (!same(a, b) || b.count == b.limit) { return false }
+        gesture = .Single
+        rest = true
+    } else if same(a, b) {
+        if b.count >= b.limit { return false }
+        gesture = .Merge
+        rest = a.count > b.limit - b.count
+    } else {
+        if b.count != 0 && !swap { return false }
+        if in_belt(dst) || in_belt(src) {
+            gesture = .Hotbar
+        } else if b.count != 0 {
+            gesture = .Exchange
+            rest = true
+        }
+    }
+    let step = Step { src, dst, gesture, return_rest: rest }
+    replay(mut p.after, step)
+    p.steps.push(step)
+    true
+}
+
+priv fn earlier(db: Catalog, tree: Tree, a: Pile, b: Pile) -> bool {
+    if a.count == 0 { return false }
+    if b.count == 0 { return true }
+    if a.key == b.key {
+        if a.damage != b.damage { return a.damage < b.damage }
+        if a.count != b.count { return a.count > b.count }
+        // Component identity numbers belong to one screen. They are equality
+        // tokens only. Preserve the relative order of equal-ranked variants.
+        return false
+    }
+    let ia = tree.order.get(a.key) ?? std.u64.MAX
+    let ib = tree.order.get(b.key) ?? std.u64.MAX
+    if ia != ib { return ia < ib }
+    let .Some(ka) = db.kinds.get_view(a.key) else { return false }
+    let .Some(kb) = db.kinds.get_view(b.key) else { return true }
+    if ka.rank != kb.rank { return ka.rank < kb.rank }
+    ka.id < kb.id
+}
+
+priv fn merge_range(mut p: Plan, start: u64, end: u64, reserved: [bool]) {
+    for i in start..end {
+        if reserved[i] || p.after[i].count == 0 || p.after[i].count >= p.after[i].limit { continue }
+        for j in (i + 1u64)..end {
+            if !reserved[j] && same(p.after[i], p.after[j]) {
+                let _ = transfer(mut p, j, i, false, false)
+                if p.after[i].count == p.after[i].limit { break }
+            }
+        }
+    }
+}
+
+priv fn best_in(db: Catalog, tree: Tree, p: Plan, reserved: [bool], start: u64, end: u64, word: str) -> u64 {
+    let pick = end
+    for i in start..end {
+        if reserved[i] || p.after[i].count == 0 { continue }
+        if !word.is_empty() && !matches_word(db, tree, p.after[i].key, word) { continue }
+        if pick == end || earlier(db, tree, p.after[i], p.after[pick]) { pick = i }
+    }
+    pick
+}
+
+priv fn fill_target(mut p: Plan, mut reserved: Vec<bool>, mut filled: [bool], db: Catalog, tree: Tree, r: Rule, profile: Profile) {
+    for dst in r.order {
+        if p.blocked[dst] || filled[dst] || profile.locks[dst] >= r.strength { continue }
+        // A more precise rule can release its own destination from LOCKED.
+        // It cannot use any other locked stack as temporary storage.
+        let src = best_in(db, tree, p, reserved, 0, PLAYER, r.word)
+        let keep = p.after[dst].count > 0 && matches_word(db, tree, p.after[dst].key, r.word)
+            && (src == PLAYER || !earlier(db, tree, p.after[src], p.after[dst]))
+        if keep || (src != PLAYER && transfer(mut p, src, dst, false, true)) {
+            reserved[dst] = true
+            filled[dst] = true
+        }
+    }
+}
+
+// Component identity is an equality token, never a user-visible sort key.
+// Detect layouts that already satisfy the order without moving tied variants.
+priv fn same_order(a: Pile, b: Pile) -> bool {
+    a.key == b.key && a.damage == b.damage && a.count == b.count &&
+        a.limit == b.limit && a.durability == b.durability
+}
+
+priv fn sort_player(mut p: Plan, db: Catalog, tree: Tree, profile: Profile) {
+    if p.after.len() < PLAYER { return }
+    if profile.rules.is_empty() {
+        player_pass(mut p, db, tree, profile)
+        return
+    }
+    // Overriding a row lock may release a stack that an earlier rule or
+    // another locked stack could use. Settle those preferences in the plan,
+    // before sending any clicks. Bound the cost even for conflicting rules.
+    for _pass in 0..3 {
+        let start = p.steps.len()
+        let old = p.after.clone()
+        player_pass(mut p, db, tree, profile)
+        if p.steps.len() == start { return }
+        let changed = false
+        for i in 0u64..PLAYER {
+            if !same_order(old[i], p.after[i]) {
+                changed = true
+                break
+            }
+        }
+        if !changed {
+            p.after = move old
+            p.steps.truncate(start)
+            return
+        }
+    }
+}
+
+priv fn player_pass(mut p: Plan, db: Catalog, tree: Tree, profile: Profile) {
+    let reserved = p.blocked.clone()
+    for i in 0u64..PLAYER {
+        if profile.locks[i] != 0 { reserved[i] = true }
+    }
+    // D LOCKED in 1.63 pins occupied hotbar slots but still tops them up.
+    for i in 0u64..PLAYER {
+        if p.blocked[i] || profile.locks[i] == 0 || p.after[i].count == 0 { continue }
+        for j in 0u64..PLAYER {
+            if p.after[i].count == p.after[i].limit { break }
+            if !reserved[j] && same(p.after[j], p.after[i]) {
+                let _ = transfer(mut p, j, i, false, false)
+            }
+        }
+    }
+    merge_range(mut p, 0, PLAYER, reserved)
+    let filled: [bool; 36] = [false; 36]
+    for strength in [4u8, 3u8, 2u8, 1u8] {
+        for rule in profile.rules {
+            if rule.strength == strength { fill_target(mut p, mut reserved, mut filled, db, tree, rule, profile) }
+        }
+    }
+    // A rule can displace the old occupant of a locked slot into the bag.
+    merge_range(mut p, 0, PLAYER, reserved)
+    for dst in 0u64..PLAYER {
+        if reserved[dst] { continue }
+        let src = best_in(db, tree, p, reserved, dst, PLAYER, "")
+        if src == PLAYER { break }
+        if src != dst { let _ = transfer(mut p, src, dst, false, true) }
+        reserved[dst] = true
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum SortMode { Default, Columns, Rows }
+
+priv fn chest_order(db: Catalog, tree: Tree, p: Plan) -> Vec<Pile> {
+    let result = Vec.new<Pile>()
+    let reserved = p.blocked.clone()
+    for _i in PLAYER..p.after.len() {
+        let best = best_in(db, tree, p, reserved, PLAYER, p.after.len(), "")
+        if best == p.after.len() { break }
+        result.push(p.after[best])
+        reserved[best] = true
+    }
+    result
+}
+
+priv fn chest_index(vertical: bool, line: u64, offset: u64) -> u64 {
+    if vertical { line + 9u64 * offset } else { 9u64 * line + offset }
+}
+
+// Reserve equal bands for each distinct type. Overflow in a crowded band
+// spills into unused cells, preserving the number and identity of all piles.
+priv fn arrange_chest(ordered: [Pile], size: u64, mode: SortMode) -> Vec<Pile> {
+    let targets = Vec.filled<Pile>(size, Pile {})
+    if ordered.is_empty() || size < 9 || size % 9 != 0 || ordered.len() > size { return targets }
+    let groups = 0u64
+    for i in 0u64..ordered.len() {
+        if i == 0 || ordered[i].key != ordered[i - 1u64].key { groups += 1u64 }
+    }
+    let vertical = mode is .Columns
+    let across = if vertical { 9u64 } else { size / 9u64 }
+    let length = size / across
+    let bands = (groups + across - 1u64) / across
+    let span = length / bands
+    let lanes = if span == 1u64 && length > 1 { length - 1u64 } else { length / span }
+    let group = 0u64
+    let within = 0u64
+    let spill = Vec.new<Pile>()
+    for i in 0u64..ordered.len() {
+        if i > 0 && ordered[i].key != ordered[i - 1u64].key {
+            group += 1u64
+            within = 0
+        }
+        if mode is .Default {
+            targets[i] = ordered[i]
+        } else if within < span && group / lanes < across {
+            let k = chest_index(vertical, group / lanes, (group % lanes) * span + within)
+            targets[k] = ordered[i]
+        } else {
+            spill.push(ordered[i])
+        }
+        within += 1u64
+    }
+    let j = 0u64
+    for i in 0u64..size {
+        if j == spill.len() { break }
+        let k = chest_index(vertical, i / length, i % length)
+        if targets[k].count == 0 {
+            targets[k] = spill[j]
+            j += 1u64
+        }
+    }
+    targets
+}
+
+priv fn sort_chest(mut p: Plan, db: Catalog, tree: Tree, mode: SortMode) {
+    if p.after.len() <= PLAYER { return }
+    let end = p.after.len()
+    let size = end - PLAYER
+    if size > 54 || size % 9 != 0 { return }
+    for i in PLAYER..end { if p.blocked[i] { return } }
+    let original = p.after.clone()
+    let start = p.steps.len()
+    let blocked = p.blocked.clone()
+    merge_range(mut p, PLAYER, end, blocked)
+    let ordered = chest_order(db, tree, p)
+    let targets = arrange_chest(ordered, size, mode)
+    // A column layout is read back in row order. Do not rotate otherwise
+    // equivalent variants or shuffle a partial stack through its full peers
+    // on every press. Equality tokens are deliberately absent from the sort key.
+    let sorted = true
+    for i in 0u64..size {
+        let a = original[i + PLAYER]
+        let b = targets[i]
+        if !same_order(a, b) {
+            sorted = false
+            break
+        }
+    }
+    if sorted {
+        p.steps.truncate(start)
+        p.after = move original
+        return
+    }
+    // Picking up a partial stack and clicking a full, matching one cannot
+    // exchange them. Fill the full-stack destinations first, so any surplus
+    // comes back to the source before we place the partial stacks.
+    let done = Vec.filled<bool>(end, false)
+    for full in [true, false] {
+        for i in 0u64..size {
+            let dst = i + PLAYER
+            let want = targets[i]
+            if want.count == 0 || (want.count == want.limit) != full { continue }
+            if p.after[dst] != want {
+                for src in PLAYER..end {
+                    if !done[src] && p.after[src] == want {
+                        let _ = transfer(mut p, src, dst, false, true)
+                        break
+                    }
+                }
+            }
+            if p.after[dst] != want {
+                p.steps.truncate(start)
+                p.after = move original
+                return
+            }
+            done[dst] = true
+        }
+    }
+}

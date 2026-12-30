@@ -1,0 +1,210 @@
+namespace inventory_tweaks
+
+priv fn open_chest(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    let world = marrow.world_identity_empty()
+    world.world_id[0] = 1
+    world.world_epoch = 17
+    world.dim_epoch = 3
+    world.source = marrow.WORLD_SOURCE_REMOTE_VANILLA
+    marrow.sim_set_world_identity(s, world)
+    let vitals = marrow.player_vitals_empty()
+    vitals.health = 20.0f32
+    vitals.game_mode = marrow.GAME_MODE_SURVIVAL
+    marrow.sim_set_player_vitals(s, 0, .Some(vitals))
+    marrow.sim_set_active_state_domain(s, marrow.STATE_DOMAIN_CLIENT)
+    let screen = marrow.menu_screen_info_empty()
+    screen.container_id = 3
+    screen.screen_gen = 35
+    screen.left_pos = 152
+    screen.top_pos = 66
+    screen.image_width = 176
+    screen.image_height = 168
+    let contents = [marrow.stack_handle_empty(); 63]
+    let meta = [marrow.menu_slot_meta_empty(); 63]
+    let extra = [marrow.menu_slot_meta_ex_empty(); 63]
+    for j in 0u64..63u64 {
+        let player = j >= 27
+        let index = if player { inv_slot(j - 27u64) } else { j.to_u16() }
+        let section = if !player { marrow.MENU_SLOT_SECTION_CONTAINER } else if j < 54 {
+            marrow.MENU_SLOT_SECTION_INVENTORY
+        } else { marrow.MENU_SLOT_SECTION_HOTBAR }
+        let flags = marrow.MENU_SLOT_FLAG_ACTIVE | marrow.MENU_SLOT_FLAG_MAY_PICKUP
+        if player { flags = flags | marrow.MENU_SLOT_FLAG_PLAYER_INV }
+        meta[j].flags = flags
+        meta[j].section = section
+        meta[j].max_stack = 99
+        meta[j].w = 18
+        meta[j].h = 18
+        meta[j].container_slot = index
+        extra[j].target_menu_index = j.to_u16()
+        extra[j].container_group = if player { 2u16 } else { 1u16 }
+        extra[j].slot_cap = 99
+        extra[j].container_slot = index
+        extra[j].flags_ex = marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC
+    }
+    for index in [0u64, 1u64, 2u64, 3u64] {
+        contents[index].key.bits = item_hash("minecraft:stone")
+        contents[index].amount = 5
+        meta[index].eq_id = 7
+        meta[index].stack_max_stack = 64
+    }
+    marrow.sim_set_menu(s, item_hash("minecraft:generic_9x3"), 3, 10, 36, contents, marrow.stack_handle_empty(), [])
+    marrow.sim_set_menu_screen_meta(s, screen, meta)
+    for i in 0u32..4u32 {
+        marrow.sim_set_menu_item_details(s, i, marrow.sim_item_details_new(64, 0, 0, 0, 0, "Stone", "", [], [], "", "", []))
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        marrow.sim_set_menu_slot_meta_ex(mut st, extra)
+    })
+}
+
+priv fn accepted(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+        if st.menu_last_error != 0 { return std.u64.MAX }
+        st.menu_actions.len()
+    })
+}
+
+test "open and closed menu indices cannot address result, armor or offhand" {
+    let s = Session { world: 1, dimension: 1, generation: 3, container: 0, area: .Craft, size: 40 }
+    for i in 0u64..40u64 { assert cell_at(s, menu_index(s,i)) == .Some(i) }
+    for i in [0i32, 5i32, 6i32, 7i32, 8i32, 45i32, -1i32, -999i32] { assert cell_at(s,i) is .None }
+    for n in 1u64..=6u64 {
+        let other = Session { size: n * 9u64 + PLAYER, container: 1, area: .Storage, ..s }
+        for i in 0u64..other.size { assert cell_at(other,menu_index(other,i)) == .Some(i) }
+        assert cell_at(other, other.size.to_i32()) is .None
+    }
+}
+
+test "every unsafe slot flag, hidden screen and nonstandard container fail closed" {
+    let m = marrow.menu_slot_meta_empty()
+    m.flags = marrow.MENU_SLOT_FLAG_ACTIVE | marrow.MENU_SLOT_FLAG_MAY_PICKUP
+    m.w = 18
+    m.h = 18
+    m.section = marrow.MENU_SLOT_SECTION_CONTAINER
+    let x = marrow.menu_slot_meta_ex_empty()
+    x.container_group = 3
+    x.container_slot = 0
+    x.slot_cap = 64
+    x.flags_ex = marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC
+    assert eligible(m,x,PLAYER,.Storage)
+    for deny in [marrow.MENU_SLOT_FLAG_FAKE, marrow.MENU_SLOT_FLAG_RESULT, marrow.MENU_SLOT_FLAG_NON_INTERACTIVE,
+        marrow.MENU_SLOT_FLAG_IGNORED, marrow.MENU_SLOT_FLAG_CREATIVE_PICKER, marrow.MENU_SLOT_FLAG_DESTROY_ITEM,
+        marrow.MENU_SLOT_FLAG_IS_BUNDLE, marrow.MENU_SLOT_FLAG_PLAYER_INV] {
+        let bad = m
+        bad.flags = bad.flags | deny
+        assert !eligible(bad,x,PLAYER,.Storage)
+    }
+    for flags in [0u16, marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC | marrow.MENU_SLOT_EX_WRAPPED,
+        marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC | marrow.MENU_SLOT_EX_SINGLE_ITEM] {
+        let bad = x
+        bad.flags_ex = flags
+        assert !eligible(m,bad,PLAYER,.Storage)
+    }
+    x.slot_cap = 1
+    assert !eligible(m,x,PLAYER,.Storage)
+    let screen = marrow.menu_screen_info_empty()
+    screen.container_id = 2
+    screen.screen_gen = 1
+    let info = marrow.menu_info_empty()
+    info.container_id = 2
+    info.slot_count = 63
+    info.player_slot_count = 36
+    info.menu_type_hash = item_hash("minecraft:generic_9x3")
+    assert classify(info,screen) == .Some(Area.Storage)
+    for f in [marrow.MENU_SCREEN_FLAG_CREATIVE, marrow.MENU_SCREEN_FLAG_DISABLE_TWEAKS,
+        marrow.MENU_SCREEN_FLAG_DISABLE_OVERLAYS, marrow.MENU_SCREEN_FLAG_MARROW_SCREEN,
+        marrow.MENU_SCREEN_FLAG_NON_CONTAINER, marrow.MENU_SCREEN_FLAG_MOUNT] {
+        screen.flags = f
+        assert classify(info,screen) is .None
+    }
+    for f in [marrow.MENU_SCREEN_FLAG_QUICK_CRAFTING, marrow.MENU_SCREEN_FLAG_TEXT_FOCUSED,
+        marrow.MENU_SCREEN_FLAG_HOVER_DESTROY_ITEM] {
+        screen.flags = f
+        assert !clean_screen(screen)
+    }
+    screen.flags = 0
+    info.menu_type_hash = item_hash("minecraft:furnace")
+    assert classify(info,screen) is .None
+}
+
+test "simulated remote client sends only verified clicks and never retries a stale snapshot" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    open_chest(s)
+    provide { marrow.SimHost(s) } {
+        let c = empty_client()
+        assert snapshot(false) is .Some(_)
+        assert request_move(mut c, 0, Keys { space: true })
+        advance(mut c)
+        // The other transfers target the same bag slot and require a new mirror.
+        assert accepted(s) == 2
+        assert c.run is .Some(_)
+        advance(mut c)
+        assert c.run is .None
+        assert accepted(s) == 2
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.menu_actions[0].kind == marrow.MENU_CLICK_PICKUP && st.menu_actions[0].slot == 0
+            assert st.menu_actions[1].kind == marrow.MENU_CLICK_PICKUP && st.menu_actions[1].slot == 27
+        })
+    }
+}
+
+test "menu replacement, disconnect, cursor, exact place denial, lag and server edits cancel before dispatch" {
+    for reason in 0u32..9u32 {
+        let s = marrow.sim_new()
+        defer marrow.sim_close(move s)
+        open_chest(s)
+        provide { marrow.SimHost(s) } {
+            let c = empty_client()
+            assert request_move(mut c, 0, Keys { ctrl: true })
+            assert c.run is .Some(_)
+            if reason == 0 { marrow.sim_clear_world_identity(s) }
+            if reason == 1 { marrow.sim_set_monotonic_ns(s, 12_000_000_000u64) }
+            if reason == 2 { marrow.sim_close_menu(s) }
+            std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+                if reason == 3 { st.menu_carried = st.menu_slots[0] }
+                if reason == 4 { st.menu_slots[0].amount = 2 }
+                if reason == 5 { st.menu_ex.may_place_deny.push((27u32, 0u32)) }
+                if reason == 6 {
+                    let copy = st.menu_screen_info ?? marrow.menu_screen_info_empty()
+                    copy.screen_gen += 1u64
+                    st.menu_screen_info = .Some(copy)
+                }
+                if reason == 7 { st.menu_slot_meta[27].flags = marrow.MENU_SLOT_FLAG_FAKE }
+                if reason == 8 { st.menu_slot_meta[27].max_stack = 1 }
+            })
+            advance(mut c)
+            assert c.run is .None
+            assert accepted(s) == 0
+        }
+    }
+}
+
+test "server reload and shutdown callbacks do not allocate client state" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_state_domain(s, marrow.STATE_DOMAIN_SERVER)
+    provide { marrow.SimHost(s) } {
+        on_config_reload()
+        on_shutdown()
+        marrow.sim_set_active_state_domain(s, marrow.STATE_DOMAIN_CLIENT)
+        assert marrow.state_try_claim_client<Client>() is .Missing
+        on_config_reload()
+        on_shutdown()
+    }
+}
+
+test "classic header follows shifted panels and yields three buttons to ClientSort" {
+    let a = layout(152.0f32, 66.0f32, 176.0f32, 480.0f32, true, true, false, false)
+    assert a.x == 311.0f32 && a.y == 71.0f32
+    assert hit_button(a,275.0f32,71.0f32) == 0 && hit_button(a,285.0f32,72.0f32) == -1
+    assert hit_button(a,289.0f32,73.0f32) == 1 && hit_button(a,303.0f32,80.0f32) == 2
+    assert hit_button(a,320.0f32,73.0f32) == 3 && hit_button(a,321.0f32,73.0f32) == -1
+    let b = layout(229.0f32, 67.0f32, 176.0f32, 480.0f32, false, true, false, false)
+    assert b.first == 3 && b.x == 389.0f32 && b.y == 72.0f32
+    let d = layout(72.0f32, 9.0f32, 176.0f32, 320.0f32, true, true, true, false)
+    assert d.first == 3 && d.x == 60.0f32 && d.y == 14.0f32
+    let wide = layout(152.0f32, 66.0f32, 176.0f32, 480.0f32, true, true, false, true)
+    assert wide.first == 0 && wide.y == 54.0f32
+}

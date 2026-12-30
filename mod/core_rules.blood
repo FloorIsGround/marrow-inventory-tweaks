@@ -1,0 +1,172 @@
+namespace inventory_tweaks
+
+// Addresses point to the 4x9 player grid in display order. They have no
+// relationship to a menu's slot numbers until the adapter validates that menu.
+priv const PLAYER: u64 = 36u64
+priv const BELT: u64 = 27u64
+priv const DEFAULT_RULES: str = "D LOCKED"
+priv const MAX_LINES: u64 = 128u64
+priv const MAX_LINE: u64 = 192u64
+
+priv struct Rule {
+    order: Vec<u64>
+    strength: u8
+    word: str
+}
+
+priv struct Profile {
+    title: str
+    rules: Vec<Rule>
+    frozen: [bool; 36]
+    locks: [u8; 36]
+}
+
+priv struct Profiles {
+    sets: Vec<Profile>
+    bad_line: u64 = 0
+}
+
+priv fn new_profile(title: str) -> Profile {
+    Profile {
+        title: title.clone(), rules: Vec.new<Rule>(),
+        frozen: [false; 36], locks: [0u8; 36]
+    }
+}
+
+priv fn item_hash(id: str) -> u64 {
+    std.hash.xxh64(id, 0u64)
+}
+
+priv fn letters(s: str, keep_id: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            out.push_byte(c + 32u8)
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            out.push_byte(c)
+        } else if keep_id && (c == ':' || c == '_' || c == '-' || c == '/' || c == '.') {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn single_cell(row: u8, col: u8) -> Option<u64> {
+    if row < 'a' || row > 'd' || col < '1' || col > '9' { return .None }
+    .Some((row - 'a').to_u64() * 9u64 + (col - '1').to_u64())
+}
+
+priv fn axis(first: u64, last: u64, i: u64) -> u64 {
+    if first <= last { first + i } else { first - i }
+}
+
+priv fn span(first: u64, last: u64) -> u64 {
+    if first <= last { last - first + 1u64 } else { first - last + 1u64 }
+}
+
+priv fn parse_target(raw: str, word: str) -> Option<Rule> {
+    let t = letters(raw, true)
+    if t.len() != raw.len() || t.is_empty() || t.len() > 7u64 { return .None }
+    let rev = t.ends_with("r") || t.ends_with("rv")
+    let vertical = t.ends_with("v") || t.ends_with("vr")
+    let n = t.len() - (if rev { 1u64 } else { 0u64 }) - (if vertical { 1u64 } else { 0u64 })
+    let from: u64 = 0u64
+    let to: u64 = 0u64
+    let strength: u8 = 0u8
+    if n == 1u64 && !vertical {
+        let a = t.byte(0)
+        if a >= 'a' && a <= 'd' {
+            from = (a - 'a').to_u64() * 9u64
+            to = from + 8u64
+            strength = 2u8
+        } else if a >= '1' && a <= '9' {
+            to = (a - '1').to_u64()
+            from = BELT + to
+            strength = 3u8
+        } else { return .None }
+    } else if n == 2u64 && !rev && !vertical {
+        let .Some(cell) = single_cell(t.byte(0), t.byte(1)) else { return .None }
+        from = cell
+        to = cell
+        strength = 4u8
+    } else if n == 5u64 && t.byte(2) == '-' {
+        let .Some(a) = single_cell(t.byte(0), t.byte(1)) else { return .None }
+        let .Some(b) = single_cell(t.byte(3), t.byte(4)) else { return .None }
+        from = a
+        to = b
+        strength = 1u8
+    } else { return .None }
+    if rev {
+        let old = from
+        from = to
+        to = old
+    }
+    let cols = span(from % 9u64, to % 9u64)
+    let rows = span(from / 9u64, to / 9u64)
+    let order = Vec.with_capacity<u64>(rows * cols)
+    for k in 0u64..(rows * cols) {
+        let dx = if vertical { k / rows } else { k % cols }
+        let dy = if vertical { k % rows } else { k / cols }
+        let y = axis(from / 9u64, to / 9u64, dy)
+        let x = axis(from % 9u64, to % 9u64, dx)
+        order.push(y * 9u64 + x)
+    }
+    .Some(Rule { order: move order, strength, word: word.clone() })
+}
+
+priv fn add_rule(mut p: Profile, move r: Rule) {
+    if r.word == "frozen" {
+        for i in r.order { p.frozen[i] = true }
+    } else if r.word == "locked" {
+        for i in r.order {
+            if p.locks[i] < r.strength { p.locks[i] = r.strength }
+        }
+    } else {
+        p.rules.push(move r)
+    }
+}
+
+priv fn parse_rules(raw: str) -> Profiles {
+    let sets = Vec.new<Profile>()
+    let p = new_profile("Default")
+    let has_lines = false
+    let line_no = 0u64
+    if raw.len() > MAX_LINES * (MAX_LINE + 1u64) {
+        return Profiles { sets: move sets, bad_line: 1 }
+    }
+    for line in raw.lines() {
+        line_no += 1u64
+        let end = line.find("#") ?? line.len()
+        let s = line[0u64..end].trim()
+        if line_no > MAX_LINES || line.len() > MAX_LINE {
+            return Profiles { sets: move sets, bad_line: line_no }
+        }
+        if s.is_empty() || s.starts_with("=") || s.starts_with("|") { continue }
+        if s.ends_with(":") {
+            let title = s[0u64..(s.len() - 1u64)].trim()
+            if title.is_empty() || title.len() > 32u64 || title.contains(":") || (has_lines && sets.len() >= 8u64) {
+                return Profiles { sets: move sets, bad_line: line_no }
+            }
+            if has_lines { sets.push(move p) }
+            p = new_profile(title)
+            has_lines = true
+            continue
+        }
+        let pair = s.replace("\t", " ")
+        let j = pair.find(" ") ?? 0u64
+        if j == 0u64 { return Profiles { sets: move sets, bad_line: line_no } }
+        let phrase = pair[j..].trim()
+        // Never turn a mistyped lock or a qualified ID into a different word.
+        if !valid_id(phrase) { return Profiles { sets: move sets, bad_line: line_no } }
+        let word = if phrase.contains(":") { letters(phrase, true) } else { letters(phrase, false) }
+        if word.is_empty() { return Profiles { sets: move sets, bad_line: line_no } }
+        let .Some(r) = parse_target(pair[0u64..j], word) else {
+            return Profiles { sets: move sets, bad_line: line_no }
+        }
+        add_rule(mut p, move r)
+        has_lines = true
+    }
+    sets.push(move p)
+    Profiles { sets: move sets }
+}

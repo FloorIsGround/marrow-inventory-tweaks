@@ -1,0 +1,57 @@
+namespace inventory_tweaks
+
+test "Forge observations for the smallest stack and the most worn same tool" {
+    let profile = new_profile("Default")
+    let slots = player_slots()
+    slots[1] = pile(3,30)
+    slots[4] = pile(3,19)
+    slots[7] = pile(3,55)
+    slots[8] = Pile { identity: 99, ..pile(3,1) }
+    assert spare(slots, profile, 27, pile(3,1), false) == .Some(4u64)
+    slots[0] = tool(9,0)
+    slots[1] = tool(10,15)
+    slots[2] = tool(10,147)
+    assert spare(slots, profile, 27, tool(10,249), false) == .Some(2u64)
+    profile.frozen[2] = true
+    assert spare(slots, profile, 27, tool(10,249), false) == .Some(1u64)
+    profile.frozen[1] = true
+    assert spare(slots, profile, 27, tool(10,249), false) is .None
+    profile.frozen[27] = true
+    assert spare(slots, profile, 27, pile(3,1), false) is .None
+}
+
+test "depletion is edge triggered, never on a login, slot change or server correction" {
+    let watch = Refill {}
+    let empty = Pile {}
+    let hand = pile(3,1)
+    assert observe(mut watch, 27, empty, true, false, false) is .None
+    assert observe(mut watch, 27, hand, false, false, false) is .None
+    assert observe(mut watch, 28, empty, true, false, false) is .None
+    assert observe(mut watch, 28, hand, false, false, false) is .None
+    assert observe(mut watch, 28, empty, true, false, false) is .None
+    assert observe(mut watch, 28, empty, false, false, false) is .None
+    assert observe(mut watch, 28, hand, false, false, false) is .None
+    for _n in 0..10 { assert observe(mut watch, 28, hand, false, false, false) is .None }
+    for _n in 0..5 { assert observe(mut watch, 28, empty, false, false, false) is .None }
+    assert observe(mut watch, 28, hand, true, false, false) is .None
+    assert observe(mut watch, 28, empty, false, false, false) is .None
+    assert observe(mut watch, 28, empty, false, false, false) is .None
+    assert observe(mut watch, 28, empty, false, false, false) == .Some(hand)
+    assert observe(mut watch, 28, empty, false, false, false) is .None
+}
+
+test "repair threshold swaps never overwrite a different selection" {
+    let watch = Refill {}
+    let profile = new_profile("Default")
+    let slots = player_slots()
+    slots[1] = tool(10,247)
+    slots[2] = tool(10,35)
+    slots[27] = tool(10,246)
+    assert observe(mut watch, 27, tool(10,244), false, true, true) is .None
+    assert observe(mut watch, 27, tool(10,245), false, true, true) is .None
+    assert observe(mut watch, 27, slots[27], false, true, true) == .Some(slots[27])
+    assert spare(slots, profile, 27, tool(10,246), true) == .Some(2u64)
+    assert spare(slots, profile, 27, tool(10,246), false) is .None
+    slots[27] = pile(2,1)
+    assert spare(slots, profile, 27, tool(10,246), true) is .None
+}

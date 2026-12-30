@@ -1,0 +1,237 @@
+namespace inventory_tweaks
+
+priv fn pile(key: u64, n: u32) -> Pile {
+    Pile { key, identity: key, count: n, limit: 64 }
+}
+
+priv fn tool(key: u64, dmg: u32) -> Pile {
+    Pile { key, identity: dmg.to_u64(), damage: dmg, count: 1, limit: 1, durability: 250 }
+}
+
+priv fn make_db() -> Catalog {
+    let db = new_catalog()
+    let id = 1u64
+    for name in ["apple", "stone", "dirt", "torch", "coal", "iron_ingot", "diamond_sword", "iron_sword", "diamond_pickaxe", "iron_pickaxe", "cobblestone", "bread"] {
+        remember(mut db, id, "minecraft:$name", false, false)
+        id += 1u64
+    }
+    db
+}
+
+priv fn player_slots() -> Vec<Pile> {
+    Vec.filled<Pile>(PLAYER, Pile {})
+}
+
+test "measured hotbar top-up and tool order" {
+    let db = make_db()
+    let tree = new_tree()
+    let profiles = parse_rules(DEFAULT_RULES)
+    let profile = profiles.sets[0]
+    let cells = player_slots()
+    cells[0] = pile(1, 4)
+    cells[1] = pile(2, 12)
+    cells[2] = pile(4, 21)
+    cells[5] = tool(9, 72)
+    cells[6] = tool(7, 0)
+    cells[7] = tool(9, 11)
+    cells[8] = tool(8, 0)
+    cells[25] = pile(1, 23)
+    cells[27] = pile(2, 18)
+    cells[29] = pile(1, 13)
+    let p = plan_for(move cells, profile)
+    sort_player(mut p, db, tree, profile)
+    assert p.after[27] == pile(2, 30)
+    assert p.after[29] == pile(1, 40)
+    assert p.after[0] == tool(8, 0) && p.after[1] == tool(7, 0)
+    assert p.after[2] == tool(9, 11) && p.after[3] == tool(9, 72)
+    assert p.after[4] == pile(4, 21)
+    assert p.after[5].count == 0
+}
+
+test "specificity keeps frozen cells, applies narrow overrides, fills from either end" {
+    let db = make_db()
+    let rules = parse_rules("D LOCKED\nD1 pickaxe\n1 block\nD3 FROZEN\nAr edibleFood\nB4 FROZEN\nB8-C9v block")
+    let profile = rules.sets[0]
+    let cells = player_slots()
+    cells[1] = tool(9, 12)
+    cells[3] = pile(1, 5)
+    cells[9] = pile(2, 32)
+    cells[12] = pile(2, 6)
+    cells[20] = pile(12, 4)
+    cells[26] = pile(3, 17)
+    cells[27] = pile(5, 12)
+    cells[29] = pile(1, 13)
+    let p = plan_for(move cells, profile)
+    sort_player(mut p, db, new_tree(), profile)
+    assert p.after[27] == tool(9, 12)
+    assert p.after[29] == pile(1, 13) && p.after[12] == pile(2, 6)
+    assert p.after[18] == pile(2, 32) && p.after[9] == pile(3, 17)
+    assert p.after[8] == pile(12, 4) && p.after[7] == pile(1, 5)
+    assert p.after[0] == pile(5, 12)
+    for s in p.steps {
+        assert s.src != 29 && s.src != 12 && s.dst != 29 && s.dst != 12
+    }
+}
+
+test "per-slot rules select ordered user tree members" {
+    let db = new_catalog()
+    let torch = item_hash("minecraft:torch")
+    let apple = item_hash("minecraft:apple")
+    remember(mut db, torch, "minecraft:torch", true, false)
+    remember(mut db, apple, "minecraft:apple", false, true)
+    let tree = parse_tree("camp = apple torch")
+    let profiles = parse_rules("D LOCKED\nD5 camp\nD6 torch")
+    let cells = player_slots()
+    cells[3] = pile(torch, 7)
+    cells[15] = pile(apple, 3)
+    let p = plan_for(move cells, profiles.sets[0])
+    sort_player(mut p, db, tree, profiles.sets[0])
+    assert p.after[31] == pile(apple, 3) && p.after[32] == pile(torch, 7)
+}
+
+test "classic chest rows and columns reserve bands for repeated stacks" {
+    let db = make_db()
+    let profile = new_profile("Default")
+    let tree = new_tree()
+    let cells = Vec.filled<Pile>(63, Pile {})
+    for i in [2u64,5u64,9u64] { cells[36u64 + i] = pile(11,64) }
+    for i in [4u64,18u64] { cells[36u64 + i] = pile(2,64) }
+    for i in [15u64,25u64] { cells[36u64 + i] = pile(5,64) }
+    cells[43] = pile(1,11)
+    cells[46] = pile(2,38)
+    cells[55] = pile(3,12)
+    cells[47] = pile(6,16)
+    let p = plan_for(move cells, profile)
+    sort_chest(mut p, db, tree, .Default)
+    assert p.after[36] == pile(2,64) && p.after[38] == pile(2,38)
+    assert p.after[39] == pile(11,64) && p.after[42] == pile(3,12)
+    assert p.after[46] == pile(1,11)
+    sort_chest(mut p, db, tree, .Columns)
+    assert p.after[54] == pile(2,38) && p.after[55] == pile(11,64)
+    assert p.after[38] == pile(3,12) && p.after[48] == pile(5,64)
+    sort_chest(mut p, db, tree, .Rows)
+    assert p.after[38] == pile(2,38) && p.after[40] == pile(11,64)
+    assert p.after[45] == pile(3,12) && p.after[49] == pile(5,64)
+    assert p.after[54] == pile(6,16) && p.after[58] == pile(1,11)
+}
+
+test "modifier routing and bounded destinations" {
+    assert shortcut(Keys {}, false) is .None
+    assert shortcut(Keys { shift: true }, true) is .None
+    assert shortcut(Keys { shift: true, right: true }, true) is .None
+    assert shortcut(Keys { shift: true, right: true }, false) is .Stack
+    assert shortcut(Keys { ctrl: true }, false) is .One
+    assert shortcut(Keys { shift: true, ctrl: true }, false) is .AllSame
+    assert shortcut(Keys { space: true }, false) is .Everything
+    assert shortcut(Keys { number: 5 }, false) is .ToBelt { index: 4 }
+    let profile = new_profile("Default")
+    let cells = Vec.filled<Pile>(63, Pile {})
+    cells[0] = pile(3, 5)
+    cells[1] = pile(1, 10)
+    cells[27] = pile(5, 6)
+    cells[36] = pile(3, 31)
+    cells[38] = pile(1, 64)
+    cells[39] = pile(1, 40)
+    cells[40] = Pile { identity: 99, ..pile(1, 20) }
+    let p = plan_for(move cells, profile)
+    plan_shortcut(mut p, 36, .One, .Auto, false)
+    assert p.after[36].count == 30 && p.after[0].count == 6
+    plan_shortcut(mut p, 38, .AllSame, .Auto, false)
+    assert p.after[1].count == 64 && p.after[2].count == 50
+    assert p.after[40].count == 20 && p.after[39].count == 0
+    plan_shortcut(mut p, 36, .Stack, .Up, false)
+    assert p.after[28] == pile(3,30)
+    plan_shortcut(mut p, 40, .Stack, .Down, true)
+    assert p.after[3].count == 20 && p.after[3].identity == 99
+    plan_shortcut(mut p, 3, .ToBelt { index: 0 }, .Auto, false)
+    assert p.after[27].identity == 99 && p.after[3] == pile(5,6)
+    plan_shortcut(mut p, 28, .Everything, .Auto, false)
+    assert p.after[36].identity == 99 && p.after[37] == pile(3,30)
+    assert p.after[0].count == 6
+}
+
+test "middle compacts and sorts inputs, player sorting returns them to the bag" {
+    let cells = Vec.filled<Pile>(40, Pile {})
+    cells[36] = pile(3, 11)
+    cells[38] = pile(3, 1)
+    cells[39] = pile(2, 4)
+    let profiles = parse_rules("A2 FROZEN\nD LOCKED")
+    let rules = profiles.sets[0]
+    let p = plan_for(move cells, rules)
+    sort_grid(mut p, make_db(), new_tree())
+    assert p.after[36] == pile(2,4) && p.after[37] == pile(3,12)
+    assert p.after[38] == Pile {} && p.after[39] == Pile {}
+    clear_grid(mut p, rules)
+    assert p.after[0] == pile(2,4) && p.after[2] == pile(3,12)
+    assert p.after[1] == Pile {} && p.after[36] == Pile {} && p.after[37] == Pile {}
+    assert simulate_clicks(p)
+}
+
+// An independent player-click interpreter runs every prefix of each plan.
+// It has no inventory setter, outside slot, clone or discard operation.
+priv fn simulate_clicks(p: Plan) -> bool {
+    let slots = p.before.clone()
+    let cursor = Pile {}
+    for s in p.steps {
+        if s.src >= slots.len() || s.dst >= slots.len() || s.src == s.dst
+            || p.blocked[s.src] || p.blocked[s.dst] || cursor.count != 0 { return false }
+        if s.gesture is .Hotbar {
+            if !in_belt(s.src) && !in_belt(s.dst) { return false }
+            let a = slots[s.src]
+            slots[s.src] = slots[s.dst]
+            slots[s.dst] = a
+        } else {
+            cursor = slots[s.src]
+            slots[s.src] = Pile {}
+            if cursor.count == 0 { return false }
+            let dest = slots[s.dst]
+            if dest.count == 0 || (dest.key == cursor.key && dest.identity == cursor.identity && dest.damage == cursor.damage) {
+                let max_take = if s.gesture is .Single { 1u32 } else { cursor.count }
+                let moved = std.num.min(max_take, cursor.limit - dest.count)
+                slots[s.dst] = Pile { count: dest.count + moved, ..cursor }
+                cursor.count -= moved
+                if cursor.count == 0 { cursor = Pile {} }
+            } else {
+                if s.gesture is .Single { return false }
+                slots[s.dst] = cursor
+                cursor = dest
+            }
+            if (cursor.count != 0) != s.return_rest { return false }
+            if s.return_rest {
+                slots[s.src] = cursor
+                cursor = Pile {}
+            }
+        }
+        if slots[s.dst].count > slots[s.dst].limit || slots[s.src].count > slots[s.src].limit { return false }
+    }
+    cursor == Pile {} && slots == p.after
+}
+
+@timeout(ms: 10000)
+test "random full and sparse inventories conserve components across every prefix" (seed: u64, mut tape: std.Tape) {
+    let db = make_db()
+    let profiles = parse_rules("D LOCKED\nD1 sword\nC9 FROZEN\nA1-C2v block\nB4 FROZEN")
+    let prof = profiles.sets[0]
+    let size = PLAYER + (1u64 + tape.pick(6)) * 9u64
+    let cells = Vec.filled<Pile>(size, Pile {})
+    for i in 0u64..size {
+        if seed % 2u64 == 0 && tape.pick(3) == 0 { continue }
+        let k = 1u64 + tape.pick(12)
+        cells[i] = if k >= 7 && k <= 10 {
+            tool(k, tape.pick(251).to_u32())
+        } else {
+            Pile { identity: tape.pick(3), ..pile(k, 1u32 + tape.pick(64).to_u32()) }
+        }
+    }
+    let p = plan_for(move cells, prof)
+    sort_player(mut p, db, new_tree(), prof)
+    let modes = [SortMode.Default, SortMode.Columns, SortMode.Rows]
+    sort_chest(mut p, db, new_tree(), modes[seed % 3u64])
+    assert simulate_clicks(p)
+    assert p.before[26] == p.after[26] && p.before[12] == p.after[12]
+    let start = tape.pick(size)
+    let q = plan_for(move p.after, prof)
+    let actions = [Shortcut.One, Shortcut.AllSame, Shortcut.Everything, Shortcut.Stack]
+    plan_shortcut(mut q, start, actions[seed % 4u64], .Auto, tape.pick(2) == 1)
+    assert simulate_clicks(q)
+}

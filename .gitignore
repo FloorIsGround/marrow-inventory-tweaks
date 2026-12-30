@@ -1,0 +1,12 @@
+.blood/
+.Blood/
+build/
+target/
+*.clot
+*.bmod
+*.marrow
+*.jar
+*.log
+*.png
+*.zip
+__pycache__/

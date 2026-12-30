@@ -1,0 +1,245 @@
+namespace inventory_tweaks
+
+// The order here is authored from visible sort results. The adapter supplies
+// current registry IDs. Unknown items remain sortable and addressable by name.
+priv struct Kind {
+    id: str
+    name: str
+    family: str
+    rank: u64
+    block: bool
+    edible: bool
+}
+
+priv struct Tree {
+    // A given item can belong to more than one branch.
+    names: Map<str, Vec<u64>>
+    order: Map<u64, u64>
+    bad_line: u64 = 0
+}
+
+priv struct Catalog {
+    registry: Map<u64, str>
+    kinds: Map<u64, Kind>
+    ranks: Map<str, u64>
+}
+
+priv fn bare(id: str) -> view str {
+    if id.starts_with("minecraft:") { id[10u64..] } else { id }
+}
+
+priv fn canonical(token: str) -> str {
+    let id = letters(token, true)
+    if id.contains(":") { id } else { "minecraft:$id" }
+}
+
+priv fn new_tree() -> Tree {
+    Tree { names: Map.new<str, Vec<u64>>(), order: Map.new<u64, u64>() }
+}
+
+priv fn add_member(mut t: Tree, category: str, key: u64) {
+    let list = match t.names.remove(category) {
+        .Some(items) => move items,
+        .None => Vec.new<u64>(),
+    }
+    if !list.contains(key) { list.push(key) }
+    t.names.insert(category.clone(), move list)
+    if !t.order.contains(key) {
+        t.order.insert(key, t.order.len())
+    }
+}
+
+priv fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128u64 || letters(id, true).len() != id.len() { return false }
+    if id.starts_with(":") || id.ends_with(":") { return false }
+    id.split(":").len() <= 2u64
+}
+
+priv fn read_tree_line(mut t: Tree, mut path: Vec<str>, line: str) -> bool {
+    if line.starts_with("#") || line.is_empty() { return true }
+    if line.starts_with("<!--") && line.ends_with("-->") { return true }
+    if line.starts_with("<?xml ") && line.ends_with("?>") { return true }
+    if !line.starts_with("<") {
+        let parts = line.split("=")
+        if parts.len() != 2u64 { return false }
+        let raw = parts[0].trim()
+        let category = letters(raw, false)
+        if !valid_id(raw) || raw.contains(":") || category.is_empty() { return false }
+        let count = 0u64
+        for id in parts[1].replace(",", " ").split(" ") {
+            if id.is_empty() { continue }
+            if !valid_id(id) { return false }
+            add_member(mut t, category, item_hash(canonical(id)))
+            count += 1u64
+        }
+        return count > 0u64
+    }
+    if !line.ends_with(">") || line.len() < 3u64 { return false }
+    if line.starts_with("</") {
+        let raw = line[2u64..(line.len() - 1u64)]
+        if path.is_empty() || !valid_id(raw) || raw.contains(":") { return false }
+        let name = letters(raw, false)
+        let top = path.pop() ?? ""
+        return top == name
+    }
+    let end = line.find(" ") ?? (line.len() - 1u64)
+    if end < 2u64 { return false }
+    let raw = line[1u64..end]
+    let name = letters(raw, false)
+    if name.is_empty() || !valid_id(raw) || raw.contains(":") { return false }
+    if !line.ends_with("/>") {
+        if path.len() >= 12u64 { return false }
+        if end < line.len() - 1u64 {
+            let version = line[end..(line.len() - 1u64)].trim().replace("'", "\"")
+            if name != "stuff" || !version.starts_with("treeVersion=\"") ||
+                !version.ends_with("\"") || version.len() <= 14u64 { return false }
+            for i in 13u64..(version.len() - 1u64) {
+                let ch = version.byte(i)
+                if ch != '.' && (ch < '0' || ch > '9') { return false }
+            }
+        }
+        path.push(move name)
+        return true
+    }
+    if end >= line.len() - 2u64 { return false }
+    let fields = line[end..(line.len() - 2u64)].trim().replace("'", "\"")
+    if !fields.starts_with("id=\"") || !fields.ends_with("\"") || fields.len() < 6u64 { return false }
+    let id = fields[4u64..(fields.len() - 1u64)]
+    if !valid_id(id) { return false }
+    let key = item_hash(canonical(id))
+    add_member(mut t, name, key)
+    for group in path { add_member(mut t, group, key) }
+    true
+}
+
+// No network, filesystem, entity expansion or arbitrary XML attributes. Reject
+// unsupported syntax instead of broadening a damage- or component-specific rule.
+priv fn parse_tree(raw: str) -> Tree {
+    let t = new_tree()
+    let path = Vec.new<str>()
+    if raw.len() > MAX_LINES * (MAX_LINE + 1u64) {
+        t.bad_line = 1
+        return t
+    }
+    let line_no = 0u64
+    for row in raw.lines() {
+        line_no += 1u64
+        if row.len() > MAX_LINE || line_no > MAX_LINES {
+            t.bad_line = line_no
+            return t
+        }
+        // Adjacent tags on one line are common in hand-written small trees.
+        for part in row.replace("><", ">\n<").lines() {
+            if !read_tree_line(mut t, mut path, part.trim()) {
+                t.bad_line = line_no
+                return t
+            }
+        }
+    }
+    if !path.is_empty() { t.bad_line = line_no }
+    t
+}
+
+priv fn add_order(mut ranks: Map<str, u64>, base: u64, names: str) {
+    let rank = base
+    for name in names.split(" ") {
+        if !name.is_empty() {
+            ranks.insert(name.clone(), rank)
+            rank += 1u64
+        }
+    }
+}
+
+priv fn new_catalog() -> Catalog {
+    let ranks = Map.new<str, u64>()
+    add_order(mut ranks, 100, "iron_sword diamond_sword netherite_sword stone_sword golden_sword copper_sword wooden_sword trident mace shield bow crossbow arrow spectral_arrow tipped_arrow snowball")
+    for (tool, start) in [("pickaxe", 200u64), ("shovel", 220u64), ("axe", 240u64), ("hoe", 260u64)] {
+        let rank = start
+        for base in ["netherite", "diamond", "golden", "iron", "stone", "copper", "wooden"] {
+            ranks.insert("${base}_$tool", rank)
+            rank += 1u64
+        }
+    }
+    add_order(mut ranks, 280, "shears fishing_rod brush")
+    add_order(mut ranks, 400, "stone cobblestone mossy_cobblestone granite diorite andesite deepslate cobbled_deepslate grass_block dirt coarse_dirt podzol clay oak_log spruce_log birch_log jungle_log acacia_log dark_oak_log mangrove_log cherry_log pale_oak_log sand red_sand gravel sandstone snow_block ice packed_ice netherrack soul_sand end_stone obsidian")
+    add_order(mut ranks, 550, "ladder oak_planks spruce_planks birch_planks jungle_planks acacia_planks dark_oak_planks mangrove_planks cherry_planks pale_oak_planks bricks stone_bricks glass glass_pane iron_block gold_block diamond_block emerald_block coal_block stick torch soul_torch lantern")
+    add_order(mut ranks, 700, "coal charcoal raw_gold gold_ingot raw_iron iron_ingot raw_copper copper_ingot netherite_scrap netherite_ingot diamond emerald redstone lapis_lazuli quartz amethyst_shard clay_ball brick flint bone feather leather string gunpowder slime_ball ender_pearl blaze_rod paper book sugar_cane egg wheat")
+    add_order(mut ranks, 800, "flint_and_steel crafting_table furnace smoker blast_furnace anvil enchanting_table chest trapped_chest barrel ender_chest hopper bowl bucket water_bucket lava_bucket milk_bucket compass clock map filled_map")
+    add_order(mut ranks, 900, "mushroom_stew rabbit_stew beetroot_soup cooked_porkchop cooked_cod cooked_salmon cooked_beef cooked_chicken cooked_mutton cooked_rabbit baked_potato bread pumpkin_pie melon_slice beetroot carrot golden_carrot apple golden_apple enchanted_golden_apple cookie porkchop cod salmon beef chicken mutton rabbit potato rotten_flesh cake sugar")
+    add_order(mut ranks, 1000, "wheat_seeds beetroot_seeds melon_seeds pumpkin_seeds pumpkin melon potion splash_potion lingering_potion glass_bottle nether_wart blaze_powder")
+    Catalog { registry: Map.new<u64, str>(), kinds: Map.new<u64, Kind>(), ranks: move ranks }
+}
+
+priv fn family_of(id: str, name: str) -> str {
+    for suffix in ["pickaxe", "shovel", "sword", "axe", "hoe", "helmet", "chestplate", "leggings", "boots", "wool", "planks", "log", "seeds", "bucket", "potion"] {
+        if id.ends_with(suffix) { return suffix.clone() }
+    }
+    name.clone()
+}
+
+priv fn default_rank(db: Catalog, id: str, family: str, block: bool, edible: bool) -> u64 {
+    if db.ranks.get_view(id) is .Some(k) { return k }
+    if family == "sword" { return 119 }
+    if family == "pickaxe" { return 215 }
+    if family == "shovel" { return 235 }
+    if family == "axe" { return 255 }
+    if family == "hoe" { return 275 }
+    if family == "helmet" { return 300 }
+    if family == "chestplate" { return 315 }
+    if family == "leggings" { return 330 }
+    if family == "boots" { return 345 }
+    if family == "log" { return 428 }
+    if family == "wool" { return 500 }
+    if family == "planks" { return 565 }
+    if family == "bucket" { return 850 }
+    if family == "potion" { return 1100 }
+    if edible { return 998 }
+    if block { return 650 }
+    1200
+}
+
+priv fn remember(mut db: Catalog, key: u64, id: str, block: bool, edible: bool) {
+    let path = bare(id)
+    let name = letters(path, false)
+    let family = family_of(path, name)
+    let rank = default_rank(db, path, family, block, edible)
+    db.kinds.insert(key, Kind {
+        id: id.clone(), name: move name, family: move family, rank,
+        block: block || (rank >= 400 && rank < 700 && path != "stick"),
+        edible: edible || (rank >= 900 && rank < 998 && path != "cake" && path != "sugar")
+    })
+}
+
+priv fn is_kind(k: Kind, word: str) -> bool {
+    if word == k.name || word == k.id || word == k.family { return true }
+    if word.starts_with("wood") && k.name.starts_with("wooden") && word[4u64..] == k.name[6u64..] { return true }
+    let weapon = k.rank < 200
+    let tool = k.rank >= 200 && k.rank < 300
+    let armor = k.rank >= 300 && k.rank < 400
+    match word {
+        "weapon" | "weapons" => weapon,
+        "tool" | "tools" => tool,
+        "armor" | "armour" => armor,
+        "equipment" => weapon || tool || armor,
+        "ediblefood" | "food" => k.edible,
+        "block" | "blocks" => k.block,
+        "naturalblock" => k.block && k.rank >= 400 && k.rank < 500,
+        "manufacturedblock" => k.block && k.rank >= 550 && k.rank < 700,
+        "resources" | "resource" => k.rank >= 700 && k.rank < 800,
+        "miningresources" => k.rank >= 700 && k.rank <= 717,
+        "huntingresources" => k.rank >= 721 && k.rank <= 728,
+        "farmingresources" => k.rank >= 729 && k.rank < 800,
+        "item" | "items" => k.rank >= 800 || (!k.block && k.rank >= 400),
+        "stuff" => true,
+        "swords" => k.family == "sword",
+        "pickaxes" => k.family == "pickaxe",
+        _ => false,
+    }
+}
+
+priv fn matches_word(db: Catalog, tree: Tree, key: u64, word: str) -> bool {
+    if word == "stuff" { return true }
+    if tree.names.get_view(word) is .Some(members) { return members.contains(key) }
+    let .Some(k) = db.kinds.get_view(key) else { return false }
+    is_kind(k, word)
+}

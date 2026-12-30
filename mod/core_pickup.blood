@@ -1,0 +1,50 @@
+namespace inventory_tweaks
+
+// Never infer which of two identical stacks was picked up. A partial pickup,
+// merge, or second possible source is a reason to leave vanilla's result.
+priv fn pickup_slot(slots: [Pile], key: u64, identity: u64, count: u32) -> Option<u64> {
+    if slots.len() != PLAYER || key == 0 || count == 0 { return .None }
+    let found = PLAYER
+    for i in 0u64..PLAYER {
+        let item = slots[i]
+        if item.key != key || item.identity != identity { continue }
+        if found != PLAYER || item.count != count { return .None }
+        found = i
+    }
+    if found == PLAYER { .None } else { .Some(found) }
+}
+
+// Move only the new stack, never the occupant of a preferred slot. A locked
+// hotbar has priority over vanilla's tendency to collect into its first gap.
+priv fn route_pickup(mut p: Plan, src: u64, profile: Profile, db: Catalog, tree: Tree) {
+    if src >= PLAYER || p.after.len() != PLAYER || p.blocked[src] || p.after[src].count == 0 { return }
+    for strength in [4u8, 3u8, 2u8, 1u8] {
+        for rule in profile.rules {
+            if rule.strength != strength || !matches_word(db, tree, p.after[src].key, rule.word) { continue }
+            for dst in rule.order {
+                if p.blocked[dst] || profile.locks[dst] >= strength { continue }
+                if dst == src { return }
+                if p.after[dst].count == 0 && transfer(mut p, src, dst, false, false) { return }
+            }
+        }
+    }
+    if !in_belt(src) || profile.locks[src] == 0 { return }
+    for dst in 0u64..BELT {
+        if !p.blocked[dst] && profile.locks[dst] == 0 && p.after[dst].count == 0 {
+            let _ = transfer(mut p, src, dst, false, false)
+            return
+        }
+    }
+}
+
+priv fn armor_rank(id: str, piece: u8) -> u32 {
+    if !id.starts_with("minecraft:") || piece == 0 || piece > 4 { return 0 }
+    let types = ["helmet", "chestplate", "leggings", "boots"]
+    let suffix = types[piece.to_u64() - 1u64]
+    let kinds = ["leather", "golden", "chainmail", "copper", "iron", "diamond", "netherite"]
+    for i in 0u64..kinds.len() {
+        let kind = kinds[i]
+        if id == "minecraft:${kind}_$suffix" { return i.to_u32() + 1u32 }
+    }
+    0
+}

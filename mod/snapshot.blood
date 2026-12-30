@@ -1,0 +1,208 @@
+namespace inventory_tweaks
+
+@derive(Copy, Eq, Show)
+priv enum Area { Closed, Inventory, Storage, Craft }
+
+@derive(Copy, Eq)
+priv struct Session {
+    world: u64
+    dimension: u64
+    generation: u64
+    container: i32
+    area: Area
+    size: u64
+}
+
+priv struct Snapshot {
+    session: Session
+    contents: Vec<Pile>
+}
+
+priv fn inv_slot(i: u64) -> u16 {
+    if in_belt(i) { (i - BELT).to_u16() } else { (i + 9u64).to_u16() }
+}
+
+priv fn menu_index(s: Session, i: u64) -> i32 {
+    if i >= PLAYER {
+        return (i - PLAYER).to_i32() + (if s.area is .Craft { 1i32 } else { 0i32 })
+    }
+    if s.area is .Storage { (s.size - PLAYER + i).to_i32() } else { (9u64 + i).to_i32() }
+}
+
+priv fn cell_at(s: Session, index: i32) -> Option<u64> {
+    if index < 0 { return .None }
+    for i in 0u64..s.size {
+        if menu_index(s, i) == index { return .Some(i) }
+    }
+    .None
+}
+
+priv fn chest_size(key: u64) -> u64 {
+    let types = ["minecraft:generic_9x1", "minecraft:generic_9x2", "minecraft:generic_9x3",
+        "minecraft:generic_9x4", "minecraft:generic_9x5", "minecraft:generic_9x6"]
+    for i in 0u64..6u64 {
+        if key == item_hash(types[i]) { return (i + 1u64) * 9u64 }
+    }
+    0
+}
+
+priv fn classify(m: marrow.MenuInfo, screen: marrow.MenuScreenInfo) -> Option<Area> {
+    let denied = marrow.MENU_SCREEN_FLAG_DISABLE_TWEAKS | marrow.MENU_SCREEN_FLAG_DISABLE_OVERLAYS
+        | marrow.MENU_SCREEN_FLAG_NON_CONTAINER | marrow.MENU_SCREEN_FLAG_MARROW_SCREEN
+        | marrow.MENU_SCREEN_FLAG_CREATIVE | marrow.MENU_SCREEN_FLAG_MOUNT
+    if screen.screen_gen == 0 || screen.container_id != m.container_id || (screen.flags & denied) != 0 {
+        return .None
+    }
+    if m.container_id == 0 && (screen.flags & marrow.MENU_SCREEN_FLAG_INVENTORY_SCREEN) != 0
+        && m.slot_count == 46 { return .Some(.Inventory) }
+    if m.container_id <= 0 || m.player_slot_count != 36 { return .None }
+    let size = chest_size(m.menu_type_hash)
+    if size == 0 || m.slot_count.to_u64() != size + PLAYER { return .None }
+    .Some(.Storage)
+}
+
+priv fn clean_screen(screen: marrow.MenuScreenInfo) -> bool {
+    let blocked = marrow.MENU_SCREEN_FLAG_QUICK_CRAFTING | marrow.MENU_SCREEN_FLAG_TEXT_FOCUSED
+        | marrow.MENU_SCREEN_FLAG_HOVER_DESTROY_ITEM
+    screen.carried_eq_id == 0 && (screen.flags & blocked) == 0
+}
+
+priv fn player_ok() -> bool needs { marrow.WorldRead } {
+    let .Some(v) = marrow.WorldRead.player_vitals(0) else { return false }
+    v.health > 0.0f32 && (v.game_mode == marrow.GAME_MODE_SURVIVAL || v.game_mode == marrow.GAME_MODE_ADVENTURE)
+}
+
+priv fn current_session(craft: bool) -> Option<Session> needs { marrow.WorldRead, marrow.Ui } {
+    let world = marrow.WorldRead.world_identity()
+    if !marrow.world_identity_is_connected(world) || !player_ok() { return .None }
+    if !marrow.Ui.gui_screen_open() {
+        if craft || marrow.WorldRead.player_slot_get(0, 41).amount != 0 { return .None }
+        return .Some(Session { world: world.world_epoch, dimension: world.dim_epoch, container: 0,
+            generation: 0, area: .Closed, size: PLAYER })
+    }
+    let .Some(screen) = marrow.Ui.menu_screen_info() else { return .None }
+    let .Some(m) = marrow.Ui.menu_info() else { return .None }
+    let .Some(area) = classify(m, screen) else { return .None }
+    if !clean_screen(screen) || marrow.Ui.menu_carried().amount != 0 { return .None }
+    if craft && !(area is .Inventory) { return .None }
+    let count = if area is .Storage { m.slot_count.to_u64() } else if craft { 40u64 } else { PLAYER }
+    .Some(Session { world: world.world_epoch, dimension: world.dim_epoch, container: m.container_id,
+        generation: screen.screen_gen, area: if craft { Area.Craft } else { area }, size: count })
+}
+
+priv fn player_pile(slot: u16) -> Option<Pile> needs { marrow.WorldRead } {
+    let stack = marrow.WorldRead.player_slot_get(0, slot)
+    if stack.amount == 0 { return .Some(Pile {}) }
+    if stack.amount < 0 || stack.amount > 99 || stack.key.bits == 0 || stack.aux_val >= 0xffffffffu64 { return .None }
+    let .Some(details) = marrow.WorldRead.player_item_details(0, slot) else { return .None }
+    if details.max_stack < stack.amount.to_u32() || details.max_stack > 99 ||
+        details.damage > details.max_damage || (details.flags & marrow.ITEM_FLAG_HAS_BUNDLE) != 0 { return .None }
+    .Some(Pile { key: stack.key.bits, identity: stack.aux_val, count: stack.amount.to_u32(),
+        limit: details.max_stack, damage: details.damage, durability: details.max_damage })
+}
+
+priv fn interactive(m: marrow.MenuSlotMeta) -> bool {
+    let require = marrow.MENU_SLOT_FLAG_ACTIVE | marrow.MENU_SLOT_FLAG_MAY_PICKUP
+    let deny = marrow.MENU_SLOT_FLAG_FAKE | marrow.MENU_SLOT_FLAG_IGNORED | marrow.MENU_SLOT_FLAG_RESULT
+        | marrow.MENU_SLOT_FLAG_NON_INTERACTIVE | marrow.MENU_SLOT_FLAG_DESTROY_ITEM
+        | marrow.MENU_SLOT_FLAG_CREATIVE_PICKER | marrow.MENU_SLOT_FLAG_IS_BUNDLE
+    (m.flags & require) == require && (m.flags & deny) == 0 && m.w > 0 && m.h > 0
+}
+
+priv fn eligible(m: marrow.MenuSlotMeta, x: marrow.MenuSlotMetaEx, i: u64, area: Area) -> bool {
+    if !interactive(m) || x.container_group == 0
+        || (x.flags_ex & marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC) == 0
+        || (x.flags_ex & (marrow.MENU_SLOT_EX_SINGLE_ITEM | marrow.MENU_SLOT_EX_WRAPPED)) != 0
+        || x.slot_cap < 64 || x.container_slot != m.container_slot { return false }
+    let own = (m.flags & marrow.MENU_SLOT_FLAG_PLAYER_INV) != 0
+    if i < PLAYER {
+        let section = if i < BELT { marrow.MENU_SLOT_SECTION_INVENTORY } else { marrow.MENU_SLOT_SECTION_HOTBAR }
+        return own && m.section == section && m.container_slot == inv_slot(i)
+    }
+    if own || m.container_slot.to_u64() != i - PLAYER { return false }
+    if area is .Craft { m.section == marrow.MENU_SLOT_SECTION_INPUT }
+    else { area is .Storage && m.section == marrow.MENU_SLOT_SECTION_CONTAINER }
+}
+
+// Read the complete, bounded grid only for a requested operation or to validate
+// its next group of clicks. Nothing in this routine runs from the HUD hook.
+priv fn snapshot(craft: bool) -> Option<Snapshot> needs { marrow.WorldRead, marrow.Ui } {
+    let .Some(s) = current_session(craft) else { return .None }
+    let contents = Vec.with_capacity<Pile>(s.size)
+    if s.area is .Closed {
+        for i in 0u64..PLAYER {
+            let .Some(v) = player_pile(inv_slot(i)) else { return .None }
+            contents.push(v)
+        }
+    } else {
+        let len = if s.area is .Storage { s.size } else { 46u64 }
+        let stacks = Vec.filled<marrow.StackHandle>(len, marrow.stack_handle_empty())
+        let meta = Vec.filled<marrow.MenuSlotMeta>(len, marrow.menu_slot_meta_empty())
+        let ext = Vec.filled<marrow.MenuSlotMetaEx>(len, marrow.menu_slot_meta_ex_empty())
+        if marrow.Ui.menu_slots(mut stacks.view_of_mut()).to_u64() != len ||
+            marrow.Ui.menu_slot_meta(mut meta.view_of_mut()).to_u64() != len ||
+            marrow.Ui.menu_slot_meta_ex(mut ext.view_of_mut()).to_u64() != len { return .None }
+        let own_group = ext[menu_index(s, 0).to_u64()].container_group
+        let other_group = if s.size > PLAYER { ext[menu_index(s, PLAYER).to_u64()].container_group } else { 0u16 }
+        if own_group == other_group { return .None }
+        let max_limit = 0u16
+        let min_cap = 99u16
+        for i in 0u64..s.size {
+            let j = menu_index(s, i).to_u64()
+            let st = stacks[j]
+            let m = meta[j]
+            let x = ext[j]
+            let expected_group = if i < PLAYER { own_group } else { other_group }
+            if !eligible(m, x, i, s.area) || x.container_group != expected_group ||
+                x.target_menu_index.to_u64() != j { return .None }
+            min_cap = std.num.min(min_cap, x.slot_cap)
+            if st.amount == 0 && m.eq_id == 0 {
+                if m.max_stack != x.slot_cap { return .None }
+                contents.push(Pile {})
+            } else {
+                if st.amount <= 0 || st.amount > 99 || m.eq_id == 0 || st.key.bits == 0
+                    || m.stack_max_stack < st.amount.to_u16() || m.stack_max_stack > 99
+                    || m.stack_max_stack > m.max_stack || m.stack_max_stack > x.slot_cap { return .None }
+                max_limit = std.num.max(max_limit, m.stack_max_stack)
+                let .Some(d) = marrow.Ui.menu_item_details(j.to_u32()) else { return .None }
+                if d.max_stack != m.stack_max_stack.to_u32() || d.damage > d.max_damage { return .None }
+                contents.push(Pile { key: st.key.bits, identity: m.eq_id, count: st.amount.to_u32(),
+                    limit: d.max_stack, damage: d.damage, durability: d.max_damage })
+            }
+        }
+        // A stack exceeding the destination cap could leave the surplus
+        // on the cursor when the plan expects a complete move.
+        if max_limit > min_cap { return .None }
+    }
+    .Some(Snapshot { session: s, contents: move contents })
+}
+
+priv fn load_ids(mut db: Catalog) -> bool needs { marrow.Data } {
+    if !db.registry.is_empty() { return true }
+    let registry = item_hash("minecraft:item")
+    let empty: [u8; 0] = []
+    let size = marrow.Data.registry_ids(registry, mut empty)
+    if size <= 0 || size > 2_097_152 { return false }
+    let raw = Vec.filled<u8>(size.to_u64(), 0u8)
+    if marrow.Data.registry_ids(registry, mut raw.view_of_mut()) != size { return false }
+    let names = std.text.from_utf8_slice(raw) ?? ""
+    for id in names.lines() {
+        if !id.is_empty() { db.registry.insert(item_hash(id), id.clone()) }
+    }
+    !db.registry.is_empty()
+}
+
+priv fn describe(mut db: Catalog, slots: [Pile]) -> bool needs { marrow.Data, marrow.WorldRead } {
+    if !load_ids(mut db) { return false }
+    for v in slots {
+        if v.count == 0 || db.kinds.contains(v.key) { continue }
+        let .Some(id) = db.registry.lookup(v.key) else { return false }
+        let block = marrow.WorldRead.item_to_block(v.key) is .Some(_)
+        let edible = match marrow.WorldRead.item_food(v.key, 0) {
+            .Some(info) => (info.flags & marrow.FOOD_FLAG_HAS_FOOD) != 0,
+            .None => false,
+        }
+        remember(mut db, v.key, id, block, edible)
+    }
+    true
+}

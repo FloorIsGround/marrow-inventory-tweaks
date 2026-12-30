@@ -1,0 +1,66 @@
+namespace inventory_tweaks
+
+priv fn validate(mut e: Editor) {
+    let bad = if e.page is .Rules { parse_rules(e.draft).bad_line } else { parse_tree(e.draft).bad_line }
+    if bad == 0 {
+        e.error = ""
+    } else if e.page is .Rules {
+        e.error = "Line $bad: check the slot, keyword or profile name."
+    } else {
+        e.error = "Line $bad: check the group, item ID or closing tag."
+    }
+}
+
+priv fn edit(mut e: Editor, page: Page) needs { marrow.Save } {
+    let raw = if page is .Rules { marrow.Save.cfg_get("rules", DEFAULT_RULES) } else { marrow.Save.cfg_get("tree", "") }
+    e = Editor { page, draft: raw.clone(), original: move raw }
+    validate(mut e)
+}
+
+priv fn draw_editor(mut c: Client, w: f32, h: f32) needs { marrow.Save, marrow.Ui } {
+    let rules = c.config.page is .Rules
+    let key = if rules { "rules" } else { "tree" }
+    let title = if rules { "Sorting rules" } else { "Item tree" }
+    let example = if rules { "D LOCKED\nD1 pickaxe\nA1-B3v food" } else { "camp = torch apple" }
+    let tip = if rules { "A1 to D9   |   D LOCKED   |   D1 pickaxe   |   A1-B3v food" }
+        else { "One group per line, for example   camp = torch apple" }
+    let margin = if w < 452.0f32 { 10.0f32 } else { 20.0f32 }
+    let width = w - margin * 2.0f32
+    centered("title", title, w, 8.0f32, WHITE)
+    let field = marrow.rect(margin, 34.0f32, width, h - 68.0f32)
+    let rev = c.config.revision
+    let input = marrow.Ui.text_edit("draft-$key-$rev", c.config.draft, example, 24704, field,
+        marrow.EDIT_FLAG_MULTILINE | marrow.EDIT_FLAG_NO_WRAP)
+    if input.changed {
+        c.config.draft = move input.value
+        c.config.confirm = 0
+        validate(mut c.config)
+    }
+    let valid = c.config.error.is_empty()
+    if valid { centered("tip", tip, w, 20.0f32, NOTE) }
+    else { centered("error", c.config.error, w, 20.0f32, 0xff5555ffu32) }
+    let y = h - 26.0f32
+    let bw = ((width - 8.0f32) / 3.0f32).to_i32().to_f32()
+    let reset = if c.config.confirm == 2 { "Reset draft?" } else { "Reset to default" }
+    let cancel = if c.config.confirm == 1 { "Discard changes?" } else { "Cancel" }
+    if button(mut c.config, "reset", reset, margin, y, bw, true, "Replace this draft. Save to apply.") {
+        if c.config.confirm == 2 {
+            c.config.draft = if rules { DEFAULT_RULES } else { "" }
+            c.config.confirm = 0
+            c.config.revision += 1u64
+            validate(mut c.config)
+        } else { c.config.confirm = 2 }
+    }
+    if button(mut c.config, "cancel", cancel, margin + bw + 4.0f32, y, bw, true, "") {
+        return_to_main(mut c.config)
+        return
+    }
+    if button(mut c.config, "save", "Save", w - margin - bw, y, bw, valid, if valid { "" } else { "Fix the error first." })
+        || (input.submitted && valid) {
+        marrow.Save.cfg_set(key, c.config.draft)
+        if rules { marrow.Save.cfg_set("profile", "0") }
+        c.loaded = false
+        c.refill = Refill {}
+        c.config = editor()
+    }
+}

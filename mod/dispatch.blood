@@ -1,0 +1,129 @@
+namespace inventory_tweaks
+
+// Each dispatch is a bounded group of native player actions. We never set
+// inventory contents, manufacture creative stacks or click an outside slot.
+priv struct Run {
+    session: Session
+    expected: Vec<Pile>
+    steps: Vec<Step>
+    next: u64 = 0
+    deadline: u64
+    equip: bool
+}
+
+priv fn emit(s: Session, step: Step) -> bool needs { marrow.MenuWrite } {
+    let a = menu_index(s, step.src)
+    let b = menu_index(s, step.dst)
+    if step.gesture is .Hotbar {
+        if in_belt(step.dst) {
+            return marrow.MenuWrite.menu_click(s.container, a, (step.dst - BELT).to_i32(), marrow.MENU_CLICK_SWAP)
+        }
+        if !in_belt(step.src) { return false }
+        return marrow.MenuWrite.menu_click(s.container, b, (step.src - BELT).to_i32(), marrow.MENU_CLICK_SWAP)
+    }
+    if !marrow.MenuWrite.menu_click(s.container, a, 0, marrow.MENU_CLICK_PICKUP) { return false }
+    let button = if step.gesture is .Single { 1i32 } else { 0i32 }
+    if !marrow.MenuWrite.menu_click(s.container, b, button, marrow.MENU_CLICK_PICKUP) { return false }
+    !step.return_rest || marrow.MenuWrite.menu_click(s.container, a, 0, marrow.MENU_CLICK_PICKUP)
+}
+
+priv fn notice(s: str) needs { marrow.Ui } {
+    let _ = marrow.Ui.add_client_message(s, marrow.CLIENT_MSG_ACTIONBAR)
+}
+
+priv fn feedback(enabled: bool) needs { marrow.Ui } {
+    if enabled {
+        let _ = marrow.Ui.play_client_sound(item_hash("minecraft:ui.button.click"), marrow.SOUND_SOURCE_MASTER,
+            0.35f32, 1.0f32, true, marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 })
+    }
+}
+
+priv fn queue(mut client: Client, s: Session, move plan: Plan, equip: bool) needs { marrow.Core, marrow.Ui } {
+    if plan.steps.is_empty() && !equip { return }
+    client.run = .Some(Run { session: s, expected: move plan.before, steps: move plan.steps,
+        equip, deadline: marrow.Core.monotonic_ns() + 8_000_000_000u64 })
+    client.refill = Refill {}
+    feedback(client.prefs.sound)
+}
+
+// The host answers mayPlace for the *live source stack*. Recheck both
+// directions of an exchange and the return path for a partial transfer.
+priv fn permitted(s: Session, step: Step, slots: [Pile]) -> bool needs { marrow.Ui } {
+    if step.src >= s.size || step.dst >= s.size || step.src == step.dst { return false }
+    if s.area is .Closed { return step.src < PLAYER && step.dst < PLAYER }
+    let a = menu_index(s, step.src).to_u32()
+    let b = menu_index(s, step.dst).to_u32()
+    if !marrow.Ui.menu_slot_may_place(b, a) { return false }
+    if step.gesture is .Exchange | .Hotbar && slots[step.dst].count > 0 {
+        return marrow.Ui.menu_slot_may_place(a, b)
+    }
+    !step.return_rest || marrow.Ui.menu_slot_may_place(a, a)
+}
+
+// Never repeat a rejected step or perform a compensating click on an unknown
+// cursor. The next batch needs the exact predicted piles and the same menu.
+priv fn advance(mut client: Client) needs { marrow.Core, marrow.Ui, marrow.MenuWrite, marrow.WorldRead } {
+    let .Some(r) = std.mem.replace(mut client.run, .None) else { return }
+    if marrow.Core.monotonic_ns() > r.deadline { return }
+    let .Some(now) = snapshot(r.session.area is .Craft) else { return }
+    if now.session != r.session || now.contents != r.expected { return }
+    if r.next == r.steps.len() {
+        if r.equip { equip_empty(client, r.session, now.contents) }
+        return
+    }
+    let stop = std.num.min(r.steps.len(), r.next + 3u64)
+    for k in r.next..stop {
+        let step = r.steps[k]
+        // Later steps that depend on an earlier click must wait for a new
+        // snapshot. This also bounds native calls on a busy client.
+        if r.expected[step.src] != now.contents[step.src] || r.expected[step.dst] != now.contents[step.dst] { break }
+        if !permitted(r.session, step, now.contents) { return }
+        if !emit(r.session, step) {
+            notice("Inventory Tweaks stopped. Check your cursor.")
+            return
+        }
+        replay(mut r.expected, step)
+        r.next += 1u64
+    }
+    if r.equip || r.next < r.steps.len() { client.run = .Some(move r) }
+}
+
+priv fn request_sort(mut client: Client, chest: bool, mode: SortMode, craft_slot: i32)
+    needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Data } {
+    if client.run is .Some(_) { return }
+    let grid = craft_slot >= 0 || (!chest && match marrow.Ui.menu_info() {
+        .Some(m) => m.container_id == 0,
+        .None => false,
+    })
+    let .Some(snap) = snapshot(grid) else { return }
+    let s = snap.session
+    if chest && !(s.area is .Storage) { return }
+    let profile = client.profiles.sets[client.selected]
+    let plan = plan_for(move snap.contents, profile)
+    if !describe(mut client.db, plan.after) { return }
+    if craft_slot >= 0 {
+        let .Some(which) = cell_at(s, craft_slot) else { return }
+        if which < PLAYER { return }
+        sort_grid(mut plan, client.db, client.tree)
+    } else if chest {
+        sort_chest(mut plan, client.db, client.tree, mode)
+    } else {
+        if grid { clear_grid(mut plan, profile) }
+        sort_player(mut plan, client.db, client.tree, profile)
+    }
+    let equip = grid && craft_slot < 0 && client.prefs.equip
+    queue(mut client, s, move plan, equip)
+}
+
+priv fn request_move(mut client: Client, index: i32, keys: Keys) -> bool
+    needs { marrow.Core, marrow.Ui, marrow.WorldRead } {
+    let action = shortcut(keys, client.mouse_tweaks)
+    if action is .None { return false }
+    let .Some(snap) = snapshot(false) else { return false }
+    let .Some(which) = cell_at(snap.session, index) else { return false }
+    let plan = plan_for(move snap.contents, client.profiles.sets[client.selected])
+    if plan.blocked[which] || plan.after[which].count == 0 { return false }
+    plan_shortcut(mut plan, which, action, keys.direction, keys.right)
+    queue(mut client, snap.session, move plan, false)
+    true
+}

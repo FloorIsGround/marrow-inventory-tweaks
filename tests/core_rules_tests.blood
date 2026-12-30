@@ -1,0 +1,27 @@
+namespace inventory_tweaks
+
+test "classic rules, priorities, addresses and profiles" {
+    let book = parse_rules("Mining:\nD LOCKED\nD1 pickaxe\nC1 FROZEN\n1 sword\nAr food\nA9-B8v block\nBuilding:\n2r stuff")
+    assert book.bad_line == 0
+    assert book.sets.len() == 2
+    let p = book.sets[0]
+    assert p.title == "Mining"
+    assert p.frozen[18] && !p.frozen[27] && p.locks[35] == 2
+    assert p.rules[0].order[0] == 27 && p.rules[0].strength == 4
+    assert p.rules[1].order[0] == 27 && p.rules[1].order[3] == 0
+    assert p.rules[2].order[0] == 8 && p.rules[2].order[8] == 0
+    assert p.rules[3].order == [8u64, 17u64, 7u64, 16u64]
+    assert book.sets[1].rules[0].order[0] == 1
+    assert book.sets[1].rules[0].order[3] == 28
+}
+
+test "invalid addresses fail instead of accidentally unlocking the hotbar" {
+    for text in ["A1", "A0 things", "E1 torch", "Arv torch", "11 torch", "A1-C0 foo", "r x", ":", "D LOCKED unexpected", "A5 xx!!", "C4 x:y:z", "C1 stray::"] {
+        assert parse_rules(text).bad_line == 1
+    }
+    assert parse_rules("D LOCKED\nA9-É1 tree").bad_line == 2
+    let p = parse_rules("Tools: # First set\nD LOCKED # fixed hotbar\nC7\tFROZEN\nA3 other:potion")
+    assert p.bad_line == 0 && p.sets[0].locks[28] == 2 && p.sets[0].frozen[24]
+    assert p.sets[0].rules[0].word == "other:potion"
+    assert parse_rules("A:\nB:\nC:\nD:\nE:\nF:\nG:\nH:\nI:\nJ:").bad_line == 10
+}

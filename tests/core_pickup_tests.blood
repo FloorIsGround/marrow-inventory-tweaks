@@ -1,0 +1,55 @@
+namespace inventory_tweaks
+
+test "pickup rejects duplicate candidates, partial takes and the wrong component" {
+    let slots = player_slots()
+    slots[27] = pile(1, 4)
+    assert pickup_slot(slots, 1, 1, 4) == .Some(27u64)
+    assert pickup_slot(slots, 1, 1, 2) is .None
+    assert pickup_slot(slots, 1, 7, 4) is .None
+    assert pickup_slot(slots, 1, 1, 0) is .None
+    slots[0] = pile(1, 4)
+    assert pickup_slot(slots, 1, 1, 4) is .None
+    slots[0] = pile(1, 20)
+    assert pickup_slot(slots, 1, 1, 4) is .None
+    slots[0].identity = 3
+    assert pickup_slot(slots, 1, 1, 4) == .Some(27u64)
+}
+
+test "pickup fills a matching empty slot once and never displaces the occupant" {
+    let profiles = parse_rules("D LOCKED\nA1 FROZEN\nA9 apple\nD9 torch")
+    let rules = profiles.sets[0]
+    let db = make_db()
+    let tree = new_tree()
+    let cells = player_slots()
+    cells[27] = pile(1, 4)
+    cells[28] = pile(4, 7)
+    cells[29] = pile(5, 6)
+    let p = plan_for(move cells, rules)
+    route_pickup(mut p, 27, rules, db, tree)
+    assert p.after[8] == pile(1, 4)
+    route_pickup(mut p, 8, rules, db, tree)
+    assert p.steps.len() == 1
+    route_pickup(mut p, 28, rules, db, tree)
+    assert p.after[35] == pile(4, 7)
+    route_pickup(mut p, 29, rules, db, tree)
+    assert p.after[1] == pile(5, 6)
+    assert simulate_clicks(p)
+    let items = player_slots()
+    items[8] = pile(2, 10)
+    items[27] = pile(1, 5)
+    items[0] = pile(4, 13)
+    let q = plan_for(move items, rules)
+    route_pickup(mut q, 27, rules, db, tree)
+    route_pickup(mut q, 0, rules, db, tree)
+    assert q.after[1] == pile(1, 5) && q.after[8] == pile(2, 10) && q.after[0] == pile(4, 13)
+    assert q.steps.len() == 1 && simulate_clicks(q)
+}
+
+test "armor selection requires an exact piece and an identified material" {
+    assert armor_rank("minecraft:diamond_helmet", 1) > armor_rank("minecraft:leather_helmet", 1)
+    assert armor_rank("minecraft:netherite_boots", 4) > armor_rank("minecraft:iron_boots", 4)
+    assert armor_rank("minecraft:iron_boots", 2) == 0
+    assert armor_rank("minecraft:elytra", 2) == 0
+    assert armor_rank("other:diamond_helmet", 1) == 0
+    assert armor_rank("minecraft:golden_boots", 0) == 0
+}

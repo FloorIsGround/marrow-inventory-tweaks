@@ -1,0 +1,361 @@
+namespace inventory_tweaks
+
+priv const SCREEN: u16 = 163u16
+
+@derive(Copy)
+priv struct Prefs {
+    refill: bool = true
+    repair: bool = false
+    pickup: bool = false
+    equip: bool = false
+    shortcuts: bool = true
+    middle: bool = true
+    buttons: bool = true
+    sound: bool = true
+}
+
+priv struct Client {
+    loaded: bool = false
+    prefs: Prefs = Prefs {}
+    client_sort: bool = false
+    mouse_tweaks: bool = false
+    profiles: Profiles
+    selected: u64 = 0
+    tree: Tree
+    db: Catalog
+    epoch: u64 = 0
+    dimension: u64 = 0
+    run: Option<Run> = .None
+    pickup: Option<Pickup> = .None
+    refill: Refill = Refill {}
+    held_since: u64 = 0
+    last_middle: u64 = 0
+    last_screen: u64 = 0
+    cycle: SortMode = .Default
+    consumed: i32 = -1
+    vanilla_number: u64 = 0
+    vanilla_gen: u64 = 0
+    invalid: bool = false
+    config: Editor
+}
+
+priv fn empty_client() -> Client {
+    Client { profiles: parse_rules(DEFAULT_RULES), db: new_catalog(), tree: new_tree(), config: editor() }
+}
+
+priv fn enabled(key: str, fallback: bool) -> bool needs { marrow.Save } {
+    let raw = marrow.Save.cfg_get(key, if fallback { "true" } else { "false" })
+    raw == "true" || raw == "1" || raw == "on"
+}
+
+priv fn configure(mut c: Client) needs { marrow.Core, marrow.Save } {
+    if c.loaded { return }
+    c.loaded = true
+    c.prefs = Prefs {
+        refill: enabled("refill", true), repair: enabled("repair", false),
+        pickup: enabled("pickup", false), equip: enabled("equip", false),
+        shortcuts: enabled("shortcuts", true), middle: enabled("middle", true),
+        buttons: enabled("buttons", true), sound: enabled("sound", true)
+    }
+    c.client_sort = false
+    c.mouse_tweaks = false
+    let ids: [u8; 64] = [0u8; 64]
+    for i in 0u32..marrow.Core.mod_count() {
+        let len = marrow.Core.mod_id(i, mut ids)
+        if len <= 0 || len > 64 { continue }
+        let id = std.text.from_utf8_slice(ids[0u64..len.to_u64()]) ?? ""
+        if id == "clientsort" || id == "client-sort" { c.client_sort = true }
+        if id == "mousetweaks" || id == "mouse-tweaks" { c.mouse_tweaks = true }
+    }
+    let book = parse_rules(marrow.Save.cfg_get("rules", DEFAULT_RULES))
+    let tree = parse_tree(marrow.Save.cfg_get("tree", ""))
+    c.invalid = book.bad_line != 0 || tree.bad_line != 0
+    if c.invalid {
+        // A bad external edit must never silently discard a user's locks.
+        c.profiles = parse_rules("A1-D9 FROZEN")
+        c.tree = new_tree()
+        marrow.Core.log(.Warn, "Invalid settings. Player slots are frozen until corrected.")
+    } else {
+        c.profiles = move book
+        c.tree = move tree
+    }
+    let selected = std.num.parse_u64(marrow.Save.cfg_get("profile", "0")) ?? 0u64
+    c.selected = if selected < c.profiles.sets.len() { selected } else { 0u64 }
+}
+
+priv fn switch_profile(mut c: Client, index: u64) needs { marrow.Save, marrow.Ui } {
+    if index >= c.profiles.sets.len() || index == c.selected { return }
+    c.selected = index
+    c.run = .None
+    c.pickup = .None
+    c.refill = Refill {}
+    marrow.Save.cfg_set("profile", "$index")
+    notice(c.profiles.sets[index].title)
+}
+
+priv fn number_down() -> u64 needs { marrow.Input } {
+    for n in 1u32..=9u32 {
+        if marrow.Input.key_down(marrow.KEY_0 + n) { return n.to_u64() }
+    }
+    0
+}
+
+priv fn read_keys(ev: marrow.ScreenMouseEvent) -> Keys needs { marrow.Input } {
+    let direction = if marrow.Input.key_down(marrow.KEY_W) || marrow.Input.key_down(marrow.KEY_UP) {
+        Direction.Up
+    } else if marrow.Input.key_down(marrow.KEY_S) || marrow.Input.key_down(marrow.KEY_DOWN) {
+        Direction.Down
+    } else { Direction.Auto }
+    let mods = ev.mods | marrow.Input.mods_mask()
+    Keys {
+        shift: (mods & marrow.MOD_SHIFT) != 0, ctrl: (mods & marrow.MOD_CTRL) != 0,
+        alt: (mods & (marrow.MOD_ALT | marrow.MOD_SUPER)) != 0,
+        space: marrow.Input.key_down(marrow.KEY_SPACE), number: number_down(),
+        right: ev.button == 1, direction
+    }
+}
+
+priv fn sort_key(mut c: Client) needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Data, marrow.Save } {
+    let bind = item_hash("inventory-tweaks:sort")
+    let pressed = marrow.Input.keybind_just_pressed(bind)
+    let held = marrow.Input.keybind_down(bind)
+    if !held && !pressed {
+        c.held_since = 0
+        return
+    }
+    if marrow.Ui.gui_screen_open() {
+        let .Some(m) = marrow.Ui.menu_info() else { return }
+        let .Some(s) = marrow.Ui.menu_screen_info() else { return }
+        if classify(m, s) is .None || !clean_screen(s) { return }
+    }
+    let now = marrow.Core.monotonic_ns()
+    if pressed {
+        let n = number_down()
+        if n > 0 && n <= c.profiles.sets.len() { switch_profile(mut c, n - 1u64) }
+        c.held_since = now
+        request_sort(mut c, false, .Default, -1)
+    } else if c.profiles.sets.len() > 1 && c.held_since > 0 && now >= c.held_since + 1_000_000_000u64 {
+        let index = (c.selected + 1u64) % c.profiles.sets.len()
+        switch_profile(mut c, index)
+        c.held_since = now
+        request_sort(mut c, false, .Default, -1)
+    }
+}
+
+// Idle work is limited to the selected slot. Reading the rest of the
+// inventory requires a witnessed use/attack followed by depletion or wear.
+priv fn auto_refill(mut c: Client) needs { marrow.Input, marrow.WorldRead, marrow.Ui, marrow.MenuWrite } {
+    if !c.prefs.refill || marrow.Ui.gui_screen_open() || !player_ok() ||
+        marrow.Input.action_down(marrow.ACTION_DROP) || marrow.Input.action_just_pressed(marrow.ACTION_DROP) ||
+        marrow.Input.action_down(marrow.ACTION_SWAP_HANDS) || marrow.Input.action_just_pressed(marrow.ACTION_SWAP_HANDS) {
+        c.refill = Refill {}
+        return
+    }
+    let chosen = marrow.WorldRead.player_selected_slot(0)
+    if chosen > 8 { return }
+    let slot = BELT + chosen.to_u64()
+    let profile = c.profiles.sets[c.selected]
+    if profile.frozen[slot] {
+        c.refill = Refill {}
+        return
+    }
+    let .Some(hand) = player_pile(chosen.to_u16()) else {
+        c.refill = Refill {}
+        return
+    }
+    let used = marrow.Input.action_down(marrow.ACTION_USE) || marrow.Input.action_just_pressed(marrow.ACTION_USE)
+    let attack = marrow.Input.action_down(marrow.ACTION_ATTACK) || marrow.Input.action_just_pressed(marrow.ACTION_ATTACK)
+    let .Some(want) = observe(mut c.refill, slot, hand, used, attack, c.prefs.repair) else { return }
+    let .Some(snap) = snapshot(false) else { return }
+    if !(snap.session.area is .Closed) || snap.contents[slot] != hand { return }
+    let .Some(src) = spare(snap.contents, profile, slot, want, c.prefs.repair) else { return }
+    if marrow.MenuWrite.menu_click(0, menu_index(snap.session, src), chosen.to_i32(), marrow.MENU_CLICK_SWAP) {
+        feedback(c.prefs.sound)
+    }
+    c.refill = Refill {}
+}
+
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.WorldRead, marrow.Ui, marrow.MenuWrite, marrow.Data, marrow.Save } {
+    let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
+    defer marrow.state_release(move lease)
+    tick(mut lease.value)
+}
+
+priv fn tick(mut c: Client) needs { marrow.Core, marrow.Input, marrow.WorldRead, marrow.Ui, marrow.MenuWrite, marrow.Data, marrow.Save } {
+    let world = marrow.WorldRead.world_identity()
+    if c.epoch != world.world_epoch || c.dimension != world.dim_epoch {
+        c.run = .None
+        c.pickup = .None
+        c.refill = Refill {}
+        c.held_since = 0
+        c.last_screen = 0
+        c.vanilla_gen = 0
+        c.consumed = -1
+        c.epoch = world.world_epoch
+        c.dimension = world.dim_epoch
+        c.loaded = false
+        c.db = new_catalog()
+    }
+    if !marrow.world_identity_is_connected(world) {
+        c.run = .None
+        c.pickup = .None
+        c.held_since = 0
+        c.refill = Refill {}
+        return
+    }
+    configure(mut c)
+    if marrow.Ui.gui_screen_id() == SCREEN.to_u32() {
+        c.run = .None
+        c.pickup = .None
+        c.refill = Refill {}
+        c.held_since = 0
+        return
+    }
+    sort_key(mut c)
+    if c.pickup is .Some(_) {
+        if marrow.Input.action_down(marrow.ACTION_USE) || marrow.Input.action_down(marrow.ACTION_ATTACK)
+            || marrow.Input.action_down(marrow.ACTION_DROP) || marrow.Input.action_down(marrow.ACTION_SWAP_HANDS) {
+            c.pickup = .None
+        } else { handle_pickup(mut c) }
+    }
+    if c.run is .Some(_) {
+        if marrow.Input.key_just_pressed(marrow.KEY_ESCAPE) || marrow.Input.action_just_pressed(marrow.ACTION_DROP)
+            || marrow.Input.action_just_pressed(marrow.ACTION_SWAP_HANDS) {
+            c.run = .None
+            return
+        }
+        advance(mut c)
+        return
+    }
+    auto_refill(mut c)
+}
+
+// 26.4.1 treats Space as a keyboard pickup on a focused slot. Reserve it
+// while the shortcut is available. A hotbar key already used over a slot
+// is handled by vanilla, so the following click must not swap it back.
+priv fn container_key(ev: marrow.RawInputEvent) needs { marrow.Core, marrow.Ui } {
+    let number = ev.code > marrow.KEY_0.to_i32() && ev.code <= marrow.KEY_0.to_i32() + 9i32
+    if ev.code != marrow.KEY_SPACE.to_i32() && !number { return }
+    let .Some(m) = marrow.Ui.menu_info() else { return }
+    let .Some(s) = marrow.Ui.menu_screen_info() else { return }
+    if classify(m, s) is .None { return }
+    let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
+    defer marrow.state_release(move lease)
+    if number { lease.value.vanilla_gen = 0 }
+    if ev.action == marrow.RAW_INPUT_ACTION_RELEASE || !lease.value.prefs.shortcuts
+        || !clean_screen(s) { return }
+    if number {
+        if s.hovered_slot < 0 { return }
+        lease.value.vanilla_number = ev.code.to_u64() - marrow.KEY_0.to_u64()
+        lease.value.vanilla_gen = s.screen_gen
+    } else if (ev.mods & (marrow.MOD_ALT | marrow.MOD_SUPER)) == 0 {
+        marrow.Core.cancel_event()
+    }
+}
+
+// Input to a vanilla container is intercepted at its cancellable press hook.
+// A release matching a consumed press is never left for vanilla's drag code.
+pub fn on_screen_mouse() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Save, marrow.Data } {
+    let .Some(ev) = marrow.Input.screen_mouse_event() else { return }
+    if ev.kind != marrow.SCREEN_MOUSE_PRESS_PRE && ev.kind != marrow.SCREEN_MOUSE_RELEASE_PRE { return }
+    let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
+    defer marrow.state_release(move lease)
+    screen_mouse(mut lease.value, ev)
+}
+
+priv fn screen_mouse(mut c: Client, ev: marrow.ScreenMouseEvent)
+    needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Save, marrow.Data } {
+    if ev.kind == marrow.SCREEN_MOUSE_RELEASE_PRE {
+        if c.consumed == ev.button {
+            c.consumed = -1
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+    c.run = .None
+    c.pickup = .None
+    c.refill = Refill {}
+    c.consumed = -1
+    if (ev.flags & marrow.SCREEN_MOUSE_FLAG_CONSUMED) != 0 || ev.button < 0 || ev.button > 2 { return }
+    let .Some(m) = marrow.Ui.menu_info() else { return }
+    let .Some(s) = marrow.Ui.menu_screen_info() else { return }
+    let .Some(area) = classify(m, s) else { return }
+    configure(mut c)
+    let header = header_layout(c, s, area)
+    let target = hit_button(header, ev.x.to_f32(), ev.y.to_f32())
+    if s.carried_eq_id != 0 || marrow.Ui.menu_carried().amount != 0 {
+        // An exterior settings button would otherwise be a vanilla outside
+        // click. Swallow it with the cursor intact, without opening a screen.
+        if target >= 0 {
+            c.consumed = ev.button
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+    if !clean_screen(s) { return }
+    if ev.button == 0 {
+        if target >= 0 {
+            marrow.Core.cancel_event()
+            if target == 3 {
+                open_settings(mut c)
+            } else {
+                c.consumed = ev.button
+                let mode = if target == 0 { SortMode.Default } else if target == 1 { SortMode.Columns } else { SortMode.Rows }
+                request_sort(mut c, true, mode, -1)
+            }
+            return
+        }
+    }
+    if s.hovered_slot < 0 { return }
+    if ev.button == 2 {
+        if c.client_sort || !c.prefs.middle { return }
+        let storage = area is .Storage && s.hovered_slot.to_u32() < m.slot_count - 36u32
+        let craft = area is .Inventory && s.hovered_slot >= 1 && s.hovered_slot <= 4
+        if area is .Inventory && !craft && (s.hovered_slot < 9 || s.hovered_slot > 44) { return }
+        if storage {
+            let now = marrow.Core.monotonic_ns()
+            if s.screen_gen != c.last_screen || now > c.last_middle + 1_000_000_000u64 {
+                c.cycle = .Default
+            } else {
+                c.cycle = match c.cycle { .Default => .Columns, .Columns => .Rows, .Rows => .Default }
+            }
+            c.last_screen = s.screen_gen
+            c.last_middle = now
+        }
+        let mode = c.cycle
+        request_sort(mut c, storage, mode, if craft { s.hovered_slot } else { -1i32 })
+        c.consumed = ev.button
+        marrow.Core.cancel_event()
+    } else if c.prefs.shortcuts {
+        let keys = read_keys(ev)
+        let already_moved = keys.number != 0 && c.vanilla_gen == s.screen_gen && keys.number == c.vanilla_number
+        if already_moved || request_move(mut c, s.hovered_slot, keys) {
+            c.consumed = ev.button
+            marrow.Core.cancel_event()
+        }
+    }
+}
+
+pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui, marrow.Save } {
+    let .Some(ev) = marrow.Ui.screen_event() else { return }
+    if ev.kind != marrow.SCREEN_EVENT_OPEN_CONFIG || ev.target_mod_hash != item_hash("inventory-tweaks") { return }
+    let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
+    defer marrow.state_release(move lease)
+    configure(mut lease.value)
+    open_settings(mut lease.value)
+}
+
+pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Input } {
+    if !marrow.Ui.gui_screen_open() { return }
+    let config = marrow.Ui.gui_screen_id() == SCREEN.to_u32()
+    if !config && marrow.Ui.menu_info() is .None { return }
+    let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
+    defer marrow.state_release(move lease)
+    configure(mut lease.value)
+    if config { draw_settings(mut lease.value) } else { draw_header(lease.value) }
+}
+
+// Both lifecycle callbacks may be delivered by a mixed dedicated pack.
+// The soft-deny drop is safe with no client domain. Never claim one here.
+pub fn on_config_reload() needs { marrow.Core } { marrow.state_drop_client<Client>() }
+pub fn on_shutdown() needs { marrow.Core } { marrow.state_drop_client<Client>() }

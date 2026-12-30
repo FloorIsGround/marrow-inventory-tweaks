@@ -1,0 +1,102 @@
+namespace inventory_tweaks
+
+@derive(Copy)
+priv struct Header {
+    x: f32
+    y: f32
+    first: i32
+}
+
+priv fn layout(left: f32, top: f32, width: f32, viewport: f32, storage: bool, trio: bool,
+    outside: bool, wide_title: bool) -> Header {
+    let first = if storage && trio && !outside { 0i32 } else { 3i32 }
+    let x = left + width - (if storage { 17.0f32 } else { 16.0f32 })
+    let y = top + 5.0f32
+    if outside || wide_title {
+        if top >= 14.0f32 {
+            y = top - 12.0f32
+        } else if left >= 15.0f32 {
+            x = left - 12.0f32
+            return Header { x, y, first: 3 }
+        } else if left + width + 12.0f32 < viewport {
+            x = left + width + 2.0f32
+            return Header { x, y, first: 3 }
+        } else {
+            return Header { x, y, first: 4 }
+        }
+    }
+    Header { x, y, first }
+}
+
+priv fn header_layout(c: Client, s: marrow.MenuScreenInfo, area: Area) -> Header needs { marrow.Ui } {
+    let (w, _) = marrow.Ui.viewport()
+    if area is .Inventory && (s.flags & marrow.MENU_SCREEN_FLAG_RECIPE_BOOK_OPEN) != 0 && w < 379.0f32 {
+        return Header { x: 0.0f32, y: 0.0f32, first: 4 }
+    }
+    let wide = false
+    if area is .Storage && !c.client_sort {
+        let buf: [u8; 256] = [0u8; 256]
+        let len = marrow.Ui.menu_title(mut buf)
+        if len > 256 { wide = true } else if len > 0 {
+            let title = std.text.from_utf8_slice(buf[0u64..len.to_u64()]) ?? ""
+            wide = marrow.Ui.measure_text(title, 0, 1.0f32, 0) >
+                (if c.prefs.buttons { 111.0f32 } else { 147.0f32 })
+        }
+    }
+    layout(s.left_pos.to_f32(), s.top_pos.to_f32(), s.image_width.to_f32(), w, area is .Storage,
+        c.prefs.buttons, c.client_sort, wide)
+}
+
+priv fn hit_button(group: Header, x: f32, y: f32) -> i32 {
+    if y < group.y || y >= group.y + 10.0f32 { return -1 }
+    for i in group.first..4i32 {
+        let start = group.x - (3i32 - i).to_f32() * 12.0f32
+        if x >= start && x < start + 10.0f32 { return i }
+    }
+    -1
+}
+
+priv fn fill(x: f32, y: f32, w: f32, h: f32, color: u32) needs { marrow.Ui } {
+    if w <= 0.0f32 || h <= 0.0f32 { return }
+    marrow.Ui.surface(marrow.rect(x, y, w, h), marrow.SurfaceStyle {
+        mode: marrow.SURF_SOLID_RECT, rgba0: color, rgba1: 0, radius_px: 0, border_half_px: 0,
+        uv: (0,0,0,0), aux: (0,0,0,0), flags: 0
+    })
+}
+
+priv fn glyph(x: f32, y: f32, index: i32, color: u32) needs { marrow.Ui } {
+    if index == 3 {
+        for i in 0..3 { fill(x + 2.0f32 + i.to_f32() * 2.0f32, y + 4.0f32, 1.0f32, 2.0f32, color) }
+    } else if index == 1 {
+        fill(x + 3.0f32, y + 3.0f32, 1.0f32, 4.0f32, color)
+        fill(x + 6.0f32, y + 3.0f32, 1.0f32, 4.0f32, color)
+    } else {
+        fill(x + 3.0f32, y + 3.0f32, 4.0f32, 1.0f32, color)
+        fill(x + 3.0f32, y + 6.0f32, 4.0f32, 1.0f32, color)
+        if index == 0 {
+            fill(x + 5.0f32, y + 4.0f32, 1.0f32, 1.0f32, color)
+            fill(x + 4.0f32, y + 5.0f32, 1.0f32, 1.0f32, color)
+        }
+    }
+}
+
+priv fn draw_header(c: Client) needs { marrow.Ui, marrow.Input } {
+    let .Some(m) = marrow.Ui.menu_info() else { return }
+    let .Some(s) = marrow.Ui.menu_screen_info() else { return }
+    let .Some(area) = classify(m, s) else { return }
+    let group = header_layout(c, s, area)
+    let (mx, my) = marrow.Input.mouse_pos()
+    let over = if clean_screen(s) { hit_button(group, mx, my) } else { -1i32 }
+    let labels = ["Default sorting", "Sort in columns", "Sort in rows", "Inventory settings"]
+    for index in group.first..4i32 {
+        let x = group.x - (3i32 - index).to_f32() * 12.0f32
+        let y = group.y
+        let hover = over == index
+        fill(x, y, 10.0f32, 10.0f32, if hover { 0x4a5490ffu32 } else { 0x373737ffu32 })
+        fill(x, y, 9.0f32, 9.0f32, if hover { 0xa9b2eeffu32 } else { 0x9a9a9affu32 })
+        fill(x + 1.0f32, y + 1.0f32, 8.0f32, 8.0f32, if hover { 0x7d88d0ffu32 } else { 0x777777ffu32 })
+        glyph(x + 1.0f32, y + 1.0f32, index, 0x323232ffu32)
+        glyph(x, y, index, if hover { 0xffffa0ffu32 } else { 0xffffffffu32 })
+    }
+    if over >= 0 { marrow.Ui.tooltip("inventory_tweaks_hint", labels[over.to_u64()]) }
+}

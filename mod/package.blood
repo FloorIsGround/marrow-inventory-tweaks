@@ -1,0 +1,8 @@
+Package {
+    name: "inventory_tweaks"
+    caps: []
+    unloaded: ["marrow.blood"]
+    deps: [
+        Dep { name: "marrow", caps: [] },
+    ]
+}
