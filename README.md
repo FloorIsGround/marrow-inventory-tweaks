@@ -4,6 +4,30 @@ An unofficial Blood implementation of [Inventory Tweaks 1.63](https://www.cursef
 
 The client mod is in [mod/](mod/). Its ID is `inventory-tweaks`. It was tested with **Blood 0.0.26** on **Marrow 0.3.25** and **0.3.26**. The server can be vanilla. Check the server's rules before using inventory automation.
 
+<!-- release-gallery -->
+![Default sorting merges the two stone stacks into 59 stone and the carrots into 21.](docs/media/organized.png)
+
+[Download 0.1.0](https://github.com/FloorIsGround/marrow-inventory-tweaks/releases/tag/v0.1.0) · Client only · [Release checks](release/README.md)
+
+<details>
+<summary>More gameplay screenshots</summary>
+
+![The same chest before sorting, with tools, food and resources spread over three rows.](docs/media/scattered.png)
+
+The same chest before sorting, with tools, food and resources spread over three rows.
+
+![The chest header offers default, column and row sorting beside the settings button.](docs/media/sort-button.png)
+
+The chest header offers default, column and row sorting beside the settings button.
+
+![After pressing R, the first hotbar slot contains all 12 dirt and the pickaxe is in the first bag slot.](docs/media/hotbar.png)
+
+After pressing R, the first hotbar slot contains all 12 dirt and the pickaxe is in the first bag slot.
+
+</details>
+
+<!-- /release-gallery -->
+
 ## Controls
 
 | In survival or adventure | What happens |

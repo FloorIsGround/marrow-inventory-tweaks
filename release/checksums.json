@@ -1,0 +1,26 @@
+{
+  "layers": [
+    {
+      "kind": "code",
+      "file": "inventory-tweaks-0.1.0.marrow",
+      "blake3": "6f47b8dfa891a60d290e8cfce0280eb46f4ffa06abf968bb4c94e3bcb2095ead",
+      "size": 34783,
+      "entries": 17,
+      "sha256": "55657d774a0676b9e7c1d457d767d3f71af322b5bc76eef7b510aacad994a16b"
+    },
+    {
+      "kind": "assets",
+      "file": "inventory-tweaks-assets-818447fa.zip",
+      "blake3": "818447fa4ff68f7f683c44e5ef6ca5fd9c0f7dc804c1c46a1ccb9be38d763672",
+      "size": 255,
+      "entries": 1,
+      "sha256": "96fd470474e9b0517fdaf7b2e99d5bd8e1e01b0ffbb220fd8064d467819c5d32"
+    }
+  ],
+  "gameplay_sha256": {
+    "organized": "0b1386e3a01ab5c4258dc47cb38c42bdef4204218bc0e12f98bcf4e35388cc4b",
+    "scattered": "12637a0c31b462635e6b35094e5177c024e3ed2b039c236c56e06aaf41b6cb49",
+    "sort-button": "bb21425765f8ce6644eb70dfb00fb1ef8f991dfc588a36849fc5131266782b66",
+    "hotbar": "394f2d880aa6f1b3efe0ad54ed366b29a2e85418fb34d130b815e018a0143747"
+  }
+}

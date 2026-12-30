@@ -10,3 +10,4 @@ target/
 *.png
 *.zip
 __pycache__/
+!/docs/media/*.png
