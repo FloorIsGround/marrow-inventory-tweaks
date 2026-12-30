@@ -92,6 +92,11 @@ def pack(meta, work, files):
     selected = sorted(tests.glob("*_tests.blood"))
     require(tests / "adapter_tests.blood" in selected and any(p.name.startswith("core_") for p in selected),
             "Missing adapter or core tests")
+    require(tests / "binding_tests.blood" in selected and tests / "native_binding_tests.blood" in selected,
+            "Missing portable or alternate controls tests")
+    # The optional native Controls tests require the alternate source build.
+    # They run separately in tests/verify.sh and cannot pass on the portable client.
+    selected.remove(tests / "native_binding_tests.blood")
     for path in selected:
         require(path.is_file() and not path.is_symlink() and not (suite / path.name).exists(), "Invalid test")
         shutil.copyfile(path, suite / path.name)
@@ -157,12 +162,11 @@ def pack(meta, work, files):
             replay["mods"][0]["id"] == meta["id"], "Clot identity mismatch")
     observed = [(t["name"], t["ids"]) for t in (replay.get("content") or {}).get("tables", [])
                 if t["count"]]
-    # Marrow builds key bindings directly from the packaged manifest even when
-    # --no-export-content disables the executable content exporter.
-    bindings = re.findall(r'\bKeybind\s*\{\s*id:\s*"([^"]+)"', (unpacked / "marrow.blood").read_text())
-    require(not records and "content.mcnt" not in seen and bindings == meta["manifest_keybinds"]
-            and bindings == ["inventory-tweaks:sort"], "Review the packaged sort key")
-    records.append(("keybind", bindings))
+    # A packaged keybind creates a content record and prevents the client-only
+    # mod from surviving a switch to an unrelated Marrow server pack.
+    manifest_text = (unpacked / "marrow.blood").read_text()
+    require(not records and "content.mcnt" not in seen and not meta.get("manifest_keybinds")
+            and not re.search(r'\bKeybind\s*\{', manifest_text), "Review portable client content")
     require(records == observed, "Registry compilation changed content definitions")
     counts = {name: len(ids) for name, ids in records}
     require(counts == meta["definitions"], f"Review exported definitions {counts}")

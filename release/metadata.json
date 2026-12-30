@@ -3,7 +3,7 @@
   "module": "mod",
   "name": "Inventory Tweaks",
   "id": "inventory-tweaks",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "side": "client",
   "install": "Client only",
   "sdk": "^0.3.25",
@@ -15,13 +15,11 @@
     "Save"
   ],
   "license": "MIT",
-  "definitions": {
-    "keybind": 1
-  },
+  "definitions": {},
   "upstream": "https://www.curseforge.com/minecraft/mc-mods/inventory-tweaks/files/2482481",
   "proof": "https://github.com/Inventory-Tweaks/inventory-tweaks/blob/220f184e98d4d938a3edc9e3e244f702032ef15f/LICENSE.md",
   "upstream_license": "MIT at 1.63",
-  "source_commit": "28fee49f585e4871c1b8a658422b783ab89f4f3c",
+  "source_commit": "2ada72dc21dba4fa7786b227659ea4c429c9aaff",
   "shots": [
     {
       "id": "organized",
@@ -37,22 +35,28 @@
       "title": "The chest header offers default, column and row sorting beside the settings button."
     },
     {
+      "id": "chosen-key",
+      "title": "Choosing Use K sets the sort shortcut without moving any items.",
+      "before": "sort-options"
+    },
+    {
+      "id": "sort-options",
+      "title": "Keyboard sorting starts off so it cannot compete with an existing Minecraft key."
+    },
+    {
       "id": "hotbar",
-      "title": "After pressing R, the first hotbar slot contains all 12 dirt and the pickaxe is in the first bag slot."
+      "title": "After pressing K, the first hotbar slot contains all 12 dirt and the pickaxe is in the first bag slot."
     }
   ],
-  "client_checks": 116,
+  "client_checks": 141,
   "reference": "Inventory Tweaks 1.63 for Minecraft 1.12.2",
   "authors": "Marwane Kalam-Alami (JimeoWan), Kobata and contributors",
-  "summary": "Press R to organize your inventory. Sort a chest by rows or columns, set slot rules and refill a depleted stack from your bag.",
-  "use": "With an empty cursor, middle-click inside storage or use its header buttons. Open the ellipsis menu to change rules and shortcuts. ClientSort keeps control of shared buttons and middle click when installed.",
-  "limit": "MenuWrite sends ordinary slot clicks. Follow server rules and avoid shop menus. The supported screens are the survival inventory and standard nine-wide storage. The native editors use a limited rules format. Throwing shortcuts and automatic replacement of worn armor are omitted.",
-  "credit": "The original MIT notice is included. This independent implementation draws its controls with native components and uses no upstream artwork.",
-  "check": "The client sorted a chest with its header button and sorted the player inventory with R. Server slot checks confirmed the merged stacks, the pickaxe position and all 12 dirt.",
+  "summary": "Organize chests by rows or columns, set rules for inventory slots and refill a depleted stack from your bag. The portable client keeps working when you join a server with a different Marrow pack.",
+  "use": "With an empty cursor, middle-click inside storage or use its header buttons. Keyboard sorting starts off. Open … in your inventory and select Use K or set another free letter. Upgrading from 0.1.0 keeps your rules and preferences. Pick your shortcut again because the game’s Controls binding cannot be imported.",
+  "limit": "Use Inventory Tweaks as a separate client mod when joining a different pack. Marrow may unload a combined build that also requires matching server content. MenuWrite sends ordinary slot clicks. Follow server rules and avoid shop menus. The supported screens are the survival inventory and standard nine-wide storage. Rules use a limited format. Throwing shortcuts and automatic replacement of worn armor are omitted.",
+  "credit": "The original MIT notice is included. This independent implementation uses native controls without upstream artwork. The optional Minecraft Controls variant is available separately as source.",
+  "check": "The client sorted the chest with its header button, enabled K in the inventory settings and sorted the player inventory. Server slot checks confirmed the merged stacks, the pickaxe position and all 12 dirt.",
   "sandbox_flags": [
     "--allow-input-write"
-  ],
-  "manifest_keybinds": [
-    "inventory-tweaks:sort"
   ]
 }

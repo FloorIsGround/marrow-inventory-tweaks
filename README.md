@@ -7,7 +7,7 @@ The client mod is in [mod/](mod/). Its ID is `inventory-tweaks`. It was tested w
 <!-- release-gallery -->
 ![Default sorting merges the two stone stacks into 59 stone and the carrots into 21.](docs/media/organized.png)
 
-[Download 0.1.0](https://github.com/FloorIsGround/marrow-inventory-tweaks/releases/tag/v0.1.0) · Client only · [Release checks](release/README.md)
+[Download 0.1.1](https://github.com/FloorIsGround/marrow-inventory-tweaks/releases/tag/v0.1.1) · Client only · [Release checks](release/README.md)
 
 <details>
 <summary>More gameplay screenshots</summary>
@@ -20,9 +20,17 @@ The same chest before sorting, with tools, food and resources spread over three 
 
 The chest header offers default, column and row sorting beside the settings button.
 
-![After pressing R, the first hotbar slot contains all 12 dirt and the pickaxe is in the first bag slot.](docs/media/hotbar.png)
+![Choosing Use K sets the sort shortcut without moving any items.](docs/media/chosen-key.png)
 
-After pressing R, the first hotbar slot contains all 12 dirt and the pickaxe is in the first bag slot.
+Choosing Use K sets the sort shortcut without moving any items.
+
+![Keyboard sorting starts off so it cannot compete with an existing Minecraft key.](docs/media/sort-options.png)
+
+Keyboard sorting starts off so it cannot compete with an existing Minecraft key.
+
+![After pressing K, the first hotbar slot contains all 12 dirt and the pickaxe is in the first bag slot.](docs/media/hotbar.png)
+
+After pressing K, the first hotbar slot contains all 12 dirt and the pickaxe is in the first bag slot.
 
 </details>
 

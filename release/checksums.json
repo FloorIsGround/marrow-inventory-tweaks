@@ -2,25 +2,19 @@
   "layers": [
     {
       "kind": "code",
-      "file": "inventory-tweaks-0.1.0.marrow",
-      "blake3": "6f47b8dfa891a60d290e8cfce0280eb46f4ffa06abf968bb4c94e3bcb2095ead",
-      "size": 34783,
-      "entries": 17,
-      "sha256": "55657d774a0676b9e7c1d457d767d3f71af322b5bc76eef7b510aacad994a16b"
-    },
-    {
-      "kind": "assets",
-      "file": "inventory-tweaks-assets-818447fa.zip",
-      "blake3": "818447fa4ff68f7f683c44e5ef6ca5fd9c0f7dc804c1c46a1ccb9be38d763672",
-      "size": 255,
-      "entries": 1,
-      "sha256": "96fd470474e9b0517fdaf7b2e99d5bd8e1e01b0ffbb220fd8064d467819c5d32"
+      "file": "inventory-tweaks-0.1.1.marrow",
+      "blake3": "f868d6875b1f2eff9d39a040ff1f5dc17a29642e1dfceccd9ee3082752a55c2a",
+      "size": 37612,
+      "entries": 18,
+      "sha256": "2f26471fd652ad0073ced1b8e511fe533aaca1ba95fee7b4803282dd4a81cb10"
     }
   ],
   "gameplay_sha256": {
-    "organized": "0b1386e3a01ab5c4258dc47cb38c42bdef4204218bc0e12f98bcf4e35388cc4b",
-    "scattered": "12637a0c31b462635e6b35094e5177c024e3ed2b039c236c56e06aaf41b6cb49",
-    "sort-button": "bb21425765f8ce6644eb70dfb00fb1ef8f991dfc588a36849fc5131266782b66",
-    "hotbar": "394f2d880aa6f1b3efe0ad54ed366b29a2e85418fb34d130b815e018a0143747"
+    "organized": "e59c1dc731958814cc885aeece0dd9e1098cd06d2858c4fc6a223faa878439e2",
+    "scattered": "3bcc857bd24ae950e053d04377d46ebdf24b55ae5620da756b89e843156f242a",
+    "sort-button": "b8230c08ca1644d7a10825575a955c36d1126fd61440231cd10e2e76681d0166",
+    "chosen-key": "db4414600d414f59120f218f44a6951f086f7902067121e6e89ed0afdefc70ff",
+    "sort-options": "23ce052a119bd71056acf2c520067b4b391a5a1f37b8c4b6f8fd49918eb3a157",
+    "hotbar": "567ec0633d213aa921167704c5a25fb4b9a1926c146b8bef6b827b102dbfc90e"
   }
 }
