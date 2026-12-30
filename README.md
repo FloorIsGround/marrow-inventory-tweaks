@@ -1,6 +1,6 @@
 # Inventory Tweaks for Marrow
 
-An unofficial Blood implementation of [Inventory Tweaks 1.63](https://www.curseforge.com/minecraft/mc-mods/inventory-tweaks/files/2482481) for Minecraft **26.4.1**. Press **R** to sort your inventory. With the default rules, a stack of 2 dirt on the hotbar and another 10 in the bag become 12 in the same hotbar slot.
+An unofficial Blood implementation of [Inventory Tweaks 1.63](https://www.curseforge.com/minecraft/mc-mods/inventory-tweaks/files/2482481) for Minecraft **26.4.1**. In the 0.1.1 source, open **…** in your inventory and choose **Use K** or set another free letter. Press it to sort. With the default rules, a stack of 2 dirt on the hotbar and another 10 in the bag become 12 in the same hotbar slot.
 
 The client mod is in [mod/](mod/). Its ID is `inventory-tweaks`. It was tested with **Blood 0.0.26** on **Marrow 0.3.25** and **0.3.26**. The server can be vanilla. Check the server's rules before using inventory automation.
 
@@ -30,14 +30,18 @@ After pressing R, the first hotbar slot contains all 12 dirt and the pickaxe is 
 
 ## Controls
 
+The portable build starts with keyboard sorting off. Select **… → Sort key** and press a free letter. **Esc** cancels and **Backspace** clears the key. **Use K** and **Reset** select K if it is free. Mouse controls work without a sort key.
+
+**Upgrading from 0.1.0** — Note your previous key first. The portable build keeps your rules, profiles and preferences but cannot import an absent Minecraft Controls entry. Minecraft 26.4.1 assigns R to **Repeat Recipe/Trade** by default. A conflicting sort key stays inactive. See [upgrading and the optional native Controls build](docs/COMPATIBILITY.md).
+
 | In survival or adventure | What happens |
 | --- | --- |
-| **R** in the world, in your inventory or at a chest | Sort the player inventory. An open player crafting grid returns ingredients to available space first. |
+| **Sort key** in the world, in your inventory or at a chest | Sort the player inventory. An open player crafting grid returns ingredients to available space first. |
 | **Middle click** a player slot | Sort the player side. On one of the four crafting inputs, compact and sort just those inputs. |
 | **Middle click** a chest slot | Sort storage. Repeat within a second to cycle through columns, rows and default. |
 | **Z**, **II**, **=** in the chest header | Sort storage in default order, columns or rows. These are buttons. |
 | **…** | Open settings, shortcut help and the rules and item tree editors. |
-| **1–9** held with **R**, or hold **R** | Choose a profile or cycle once per second when multiple profiles exist. |
+| **1–9** held with the **sort key**, or hold the **sort key** | Choose a profile or cycle once per second when multiple profiles exist. |
 | **Ctrl** + click | Transfer one item across sections. |
 | **Ctrl** + **Shift** + click | Transfer matching stacks from this section, keeping different components separate. |
 | **Space** + click | Transfer everything that fits from this section. |
@@ -45,7 +49,7 @@ After pressing R, the first hotbar slot contains all 12 dirt and the pickaxe is 
 | **1–9** + click | Move to a hotbar cell. Hold the number before pointing at the source. Vanilla can already swap on key press over a slot. |
 | **Shift** + click | Vanilla quick move. **Shift** + right click targets a free slot when Mouse Tweaks is absent. |
 
-Use right click with a transfer modifier to prefer an empty slot instead of merging. The hotbar number shortcut always names its destination. Rebind the sort key in Minecraft Controls. Other modifiers are fixed. Leave the cursor empty before starting a sort. Close the menu or click to stop remaining work.
+Use right click with a transfer modifier to prefer an empty slot instead of merging. The hotbar number shortcut always names its destination. Other modifiers are fixed. Leave the cursor empty before starting a sort. Close the menu or click to stop remaining work.
 
 ## Settings
 

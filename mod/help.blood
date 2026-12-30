@@ -1,24 +1,18 @@
 namespace inventory_tweaks
 
-// Queried once on entry. No catalog walk in the frame loop.
-priv fn sort_label() -> str needs { marrow.Input } {
-    let id = item_hash("key.inventory-tweaks.sort")
-    let count = marrow.Input.keybind_count()
-    let page = [marrow.keybind_info_empty(); 16]
+priv fn native_label() -> Option<str> needs { marrow.Input } {
+    let .Some(row) = native_control() else { return .None }
     let buf = [0u8; 128]
-    let start = 0u32
-    while start < count {
-        let amount = marrow.Input.keybinds(start, mut page)
-        if amount == 0 || amount > 16 { break }
-        for i in 0u32..amount {
-            if page[i.to_u64()].id_hash != id { continue }
-            let n = marrow.Input.keybind_text(start + i, marrow.KEYBIND_TEXT_KEY_LABEL, mut buf)
-            if n == 0 || n > 128 { return "Sort key" }
-            return std.text.from_utf8_slice(buf[0u64..n.to_u64()]) ?? "Sort key"
-        }
-        start += amount
-    }
-    "Sort key"
+    let n = marrow.Input.keybind_text(row.index, marrow.KEYBIND_TEXT_KEY_LABEL, mut buf)
+    if n == 0 || n > 128 { return .None }
+    .Some(std.text.from_utf8_slice(buf[0u64..n.to_u64()]) ?? "Sort key")
+}
+
+priv fn sort_label(c: Client) -> str needs { marrow.Input } {
+    if NATIVE_CONTROLS { return native_label() ?? "Off / conflict" }
+    if c.sort_code == 0 { return "Off" }
+    if !free_letter(c.sort_code) { return "Conflict" }
+    key_name(c.sort_code)
 }
 
 priv fn draw_keys(c: Client, w: f32, bottom: f32) needs { marrow.Ui } {
@@ -30,6 +24,7 @@ priv fn draw_keys(c: Client, w: f32, bottom: f32) needs { marrow.Ui } {
     let viewbox = marrow.rect(0.0f32, top, w, bottom - top - 4.0f32)
     let y = top - marrow.Ui.scroll_offset("keys", viewbox, 140.0f32, viewbox.h, 24.0f32)
     let key = c.config.sort_label
+    let profile = if key == "Off" || key == "Conflict" || key == "Off / conflict" { "Off" } else { "1-9 + $key" }
     let empty = if narrow { "Modifier + Right click" } else { "Use right click instead of left click" }
     let middle = if c.client_sort { "ClientSort" } else if c.prefs.middle { "Middle click" } else { "OFF" }
     if !c.prefs.shortcuts { centered("compat", "Modified clicks are off", w, 5.0f32, NOTE) }
@@ -37,7 +32,7 @@ priv fn draw_keys(c: Client, w: f32, bottom: f32) needs { marrow.Ui } {
     let names = ["Move one stack", "", "", "Move one item", "Move all of the same type", "Move everything",
         "Move to hotbar", "Move to empty slot", "Sort under cursor", "Sort inventory", "Select profile"]
     let keys = ["Shift + Click", "W / Up + Click", "S / Down + Click", "Ctrl + Click", "Ctrl + Shift + Click",
-        "Space + Click", "1-9 + Click", empty, middle, key.clone(), "1-9 + $key"]
+        "Space + Click", "1-9 + Click", empty, middle, key.clone(), profile]
     marrow.Ui.push_clip(viewbox)
     for i in 0u64..11u64 {
         if i == 6 || i == 9 { y += 7.0f32 }
@@ -59,9 +54,11 @@ priv fn draw_help(c: Client, w: f32, bottom: f32) needs { marrow.Ui, marrow.Inpu
         else if c.prefs.buttons { "In a chest, Z sorts, II groups in columns and = in rows." }
         else if c.prefs.middle { "Middle click inside a chest to sort its contents." }
         else { "Turn on chest buttons or middle click to sort chests." }
+    let quick = if NATIVE_CONTROLS { "Resolve key conflicts in Minecraft Controls before sorting." }
+        else { "Choose a free letter in settings. Try K if R is in use." }
     let lines = [
         "Sorting",
-        "Press the sort key (default R) in survival or adventure.",
+        quick,
         chest,
         "Empty your cursor first. Click again to interrupt a sort.",
         "Rules",

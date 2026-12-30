@@ -1,0 +1,191 @@
+namespace inventory_tweaks
+
+priv fn key_event(code: u32) -> marrow.RawInputEvent {
+    marrow.RawInputEvent { kind: marrow.RAW_INPUT_KEY, action: marrow.RAW_INPUT_ACTION_PRESS,
+        code: code.to_i32(), native_code: scan_code(code), ..marrow.raw_input_event_empty() }
+}
+
+priv fn mapping(name: str, code: u32) -> marrow.SimKeybindEntry {
+    let info = marrow.keybind_info_empty()
+    info.id_hash = item_hash(name)
+    info.key_code = if code == 0 { 0i32 } else { scan_code(code) }
+    info.default_key_code = info.key_code
+    info.context = marrow.KEYBIND_CTX_UNIVERSAL
+    let label = key_name(code)
+    marrow.SimKeybindEntry { info, def_id_hash: 0, name_key: name.clone(), display_name: name.clone(),
+        category_key: "", category_label: "", key_name: "", key_label: label.clone(),
+        default_key_name: "", default_key_label: label.clone() }
+}
+
+// Exercise a second catalog page, distinct SDL mouse and keyboard codes,
+// a modified shortcut, a vanilla key, and a mod key with an optional clash.
+priv fn controls(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, other: u32, native: u32) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        let rows = Vec.new<marrow.SimKeybindEntry>()
+        for i in 0u32..16u32 { rows.push(mapping("unbound-$i", 0)) }
+        let mouse = mapping("mouse", marrow.KEY_K)
+        mouse.info.key_type = marrow.KEY_TYPE_MOUSE
+        rows.push(move mouse)
+        let chord = mapping("ctrl", marrow.KEY_K)
+        chord.info.mod_mask = marrow.KEYBIND_MOD_CTRL
+        chord.info.flags = marrow.KEYBIND_FLAG_MOD | marrow.KEYBIND_FLAG_SUPPORTS_MODS
+        rows.push(move chord)
+        rows.push(mapping("key.repeatRecipeOrTrade", marrow.KEY_R))
+        let peer = mapping("key.other.sort", other)
+        peer.info.flags = marrow.KEYBIND_FLAG_MOD
+        rows.push(move peer)
+        let original = mapping("key.inventory-tweaks.sort", native)
+        original.def_id_hash = item_hash("inventory-tweaks:sort")
+        original.info.flags = marrow.KEYBIND_FLAG_MOD
+        rows.push(move original)
+        marrow.sim_set_keybinds(mut st, move rows)
+    })
+}
+
+test "portable letters bridge GLFW and SDL without accepting malformed or reserved keys" {
+    for key in ["", "off", "Off", "w", "W", "S", "R ", "Z9", "3", " ", "Ctrl+K", "é"] {
+        assert read_letter(key) == 0
+    }
+    for code in 0u32..513u32 {
+        if code < 65 || code > 90 || code == 83 || code == 87 {
+            assert !sort_letter(code) && scan_code(code) < 0
+        } else {
+            assert read_letter(key_name(code)) == code
+            assert scan_code(code) == code.to_i32() - 61i32
+        }
+    }
+    assert scan_code(marrow.KEY_K) == 14 && scan_code(marrow.KEY_R) == 21
+    let key = marrow.keybind_info_empty()
+    key.key_code = 14
+    let press = key_event(marrow.KEY_K)
+    let chord = marrow.RawInputEvent { mods: marrow.MOD_CTRL, ..press }
+    assert matches_control(key, press) && !matches_control(key, chord)
+    assert !matches_control(key, key_event(marrow.KEY_J))
+    key.mod_mask = marrow.KEYBIND_MOD_CTRL
+    assert matches_control(key, chord) && !matches_control(key, press)
+    key.key_type = marrow.KEY_TYPE_MOUSE
+    assert !matches_control(key, chord)
+    assert matches_control(key, marrow.RawInputEvent { kind: marrow.RAW_INPUT_MOUSE_BTN, ..chord })
+}
+
+test "no binding on upgrade, read-only conflicts, reset, escape, clear and portable persistence" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    open_chest(s)
+    provide { marrow.SimHost(s) } {
+        let c = empty_client()
+        configure(mut c)
+        assert c.sort_code == 0 && c.suggest_key
+        assert !free_letter(marrow.KEY_K)
+        controls(s, marrow.KEY_J, marrow.KEY_R)
+        let rev = marrow.Input.keybinds_revision()
+        assert native_label() is .None
+        assert !free_letter(marrow.KEY_R) && !free_letter(marrow.KEY_J)
+        assert free_letter(marrow.KEY_K)
+        c.config.capture = true
+        capture_letter(mut c, key_event(marrow.KEY_R))
+        assert c.config.capture && c.sort_code == 0
+        assert marrow.Save.cfg_get("sort_key", "unset") == "unset"
+        capture_letter(mut c, key_event(marrow.KEY_ESCAPE))
+        assert !c.config.capture && c.config.key_error.is_empty()
+        choose_letter(mut c, marrow.KEY_K)
+        assert marrow.Save.cfg_get("sort_key", "") == "K" && !c.suggest_key
+        assert marrow.Input.keybinds_revision() == rev
+        let reloaded = empty_client()
+        configure(mut reloaded)
+        assert reloaded.sort_code == marrow.KEY_K && sort_label(reloaded) == "K"
+        for code in [marrow.KEY_R, marrow.KEY_W, marrow.KEY_S, marrow.KEY_1, marrow.KEY_TAB] {
+            capture_letter(mut reloaded, key_event(code))
+            assert reloaded.sort_code == marrow.KEY_K
+        }
+        let y = key_event(marrow.KEY_Y)
+        capture_letter(mut reloaded, marrow.RawInputEvent { action_mask: 1, ..y })
+        capture_letter(mut reloaded, marrow.RawInputEvent { mods: marrow.MOD_CTRL, ..y })
+        capture_letter(mut reloaded, marrow.RawInputEvent { native_code: 0, ..y })
+        assert reloaded.sort_code == marrow.KEY_K
+        capture_letter(mut reloaded, y)
+        assert reloaded.sort_code == marrow.KEY_Y
+        controls(s, marrow.KEY_K, marrow.KEY_J)
+        assert native_label() == .Some("J")
+        choose_letter(mut reloaded, marrow.KEY_K)
+        assert reloaded.sort_code == marrow.KEY_Y && marrow.Save.cfg_get("sort_key", "") == "Y"
+        capture_letter(mut reloaded, key_event(marrow.KEY_BACKSPACE))
+        assert reloaded.sort_code == 0 && !reloaded.suggest_key
+        assert marrow.Save.cfg_get("sort_key", "") == "Off"
+        assert native_label() == .Some("J")
+    }
+}
+
+test "portable sort press expires on context changes before dispatch" {
+    for reason in 0u32..7u32 {
+        let s = marrow.sim_new()
+        defer marrow.sim_close(move s)
+        open_chest(s)
+        controls(s, marrow.KEY_J, 0)
+        marrow.sim_set_window_focused(s, true)
+        provide { marrow.SimHost(s) } {
+            let c = empty_client()
+            configure(mut c)
+            choose_letter(mut c, marrow.KEY_K)
+            let ev = key_event(marrow.KEY_K)
+            sort_press(mut c, marrow.RawInputEvent { mods: marrow.MOD_ALT, ..ev })
+            sort_press(mut c, marrow.RawInputEvent { action_mask: 1, ..ev })
+            sort_press(mut c, marrow.RawInputEvent { native_code: -1, ..ev })
+            assert c.press is .None
+            sort_press(mut c, ev)
+            assert c.press is .Some(_)
+            if reason == 0 { marrow.sim_set_window_focused(s, false) }
+            if reason == 1 { marrow.sim_set_key(s, marrow.KEY_F3, true) }
+            if reason == 2 { controls(s, marrow.KEY_K, 0) }
+            if reason == 3 { marrow.sim_clear_world_identity(s) }
+            if reason == 4 { marrow.sim_close_menu(s) }
+            std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+                if reason == 5 { st.menu_carried = st.menu_slots[0] }
+                if reason == 6 {
+                    let screen = st.menu_screen_info ?? marrow.menu_screen_info_empty()
+                    screen.flags = marrow.MENU_SCREEN_FLAG_TEXT_FOCUSED
+                    st.menu_screen_info = .Some(screen)
+                }
+            })
+            sort_key(mut c)
+            assert c.press is .None && c.run is .None
+            assert accepted(s) == 0
+            sort_press(mut c, ev)
+            if reason != 4 { assert c.press is .None }
+        }
+    }
+}
+
+test "changing only the portable shortcut preserves prior client settings and native controls" {
+    for original in [0u32, marrow.KEY_K] {
+        let s = marrow.sim_new()
+        defer marrow.sim_close(move s)
+        open_chest(s)
+        controls(s, 0, original)
+        marrow.sim_set_window_focused(s, true)
+        provide { marrow.SimHost(s) } {
+            let revision = marrow.Input.keybinds_revision()
+            let rules = "Mine:\nD LOCKED\nBuild:\nA5 FROZEN\nC9 camp"
+            marrow.Save.cfg_set("rules", rules)
+            marrow.Save.cfg_set("tree", "camp = apple torch")
+            marrow.Save.cfg_set("profile", "1")
+            marrow.Save.cfg_set("refill", "false")
+            let c = empty_client()
+            configure(mut c)
+            sort_press(mut c, key_event(marrow.KEY_R))
+            sort_press(mut c, key_event(marrow.KEY_K))
+            assert c.sort_code == 0 && c.press is .None && accepted(s) == 0
+            assert marrow.Save.cfg_get("sort_key", "unset") == "unset"
+            choose_letter(mut c, marrow.KEY_J)
+            let next = empty_client()
+            configure(mut next)
+            assert !next.invalid && next.sort_code == marrow.KEY_J
+            assert next.selected == 1 && next.profiles.sets[1].frozen[4] && !next.prefs.refill
+            assert marrow.Save.cfg_get("tree", "") == "camp = apple torch"
+            assert marrow.Save.cfg_get("rules", "") == rules
+            assert marrow.Input.keybinds_revision() == revision
+            if original == 0 { assert native_label() is .None }
+            else { assert native_label() == .Some("K") }
+        }
+    }
+}

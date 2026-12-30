@@ -1,0 +1,179 @@
+namespace inventory_tweaks
+
+// Only the opt-in build declares the original Controls entry. Never fall
+// back to another key if that entry is unbound, unavailable or in conflict.
+priv const NATIVE_CONTROLS: bool = false
+
+@derive(Copy)
+priv struct SortPress {
+    session: Session
+    revision: u64
+    mods: u8
+    since: u64 = 0
+}
+
+priv fn sort_letter(code: u32) -> bool {
+    // W and S are always transfer shortcuts, even with movement rebound.
+    code >= marrow.KEY_A && code <= marrow.KEY_Z && code != marrow.KEY_W && code != marrow.KEY_S
+}
+
+priv fn read_letter(value: str) -> u32 {
+    if value.len() != 1 { return 0 }
+    let code = value.byte(0).to_u32()
+    if sort_letter(code) { code } else { 0u32 }
+}
+
+priv fn key_name(code: u32) -> str {
+    if !sort_letter(code) { return "Off" }
+    let letter = [code.to_u8()]
+    std.text.from_utf8_slice(letter) ?? "Off"
+}
+
+// Input.key_down and RawInputEvent.code use GLFW. The read-only Controls
+// catalog uses USB scancodes. Physical A-Z positions map to 4 through 29.
+priv fn scan_code(code: u32) -> i32 {
+    if !sort_letter(code) { return -1 }
+    (code - marrow.KEY_A + 4u32).to_i32()
+}
+
+// Consult the current catalog only on a candidate press or a settings change.
+// An incomplete catalog is never evidence that the binding is free.
+priv fn free_letter(code: u32) -> bool needs { marrow.Input } {
+    let scan = scan_code(code)
+    if scan < 0 { return false }
+    let revision = marrow.Input.keybinds_revision()
+    let count = marrow.Input.keybind_count()
+    if revision == 0 || count == 0 { return false }
+    let page = [marrow.keybind_info_empty(); 16]
+    let start = 0u32
+    while start < count {
+        let n = marrow.Input.keybinds(start, mut page)
+        if n == 0 || n > 16 || n > count - start { return false }
+        for i in 0u64..n.to_u64() {
+            let k = page[i]
+            if k.key_type == marrow.KEY_TYPE_KEYBOARD && k.key_code == scan && k.mod_mask == 0 {
+                return false
+            }
+        }
+        start += n
+    }
+    marrow.Input.keybinds_revision() == revision
+}
+
+priv fn choose_letter(mut c: Client, code: u32) needs { marrow.Input, marrow.Save } {
+    if NATIVE_CONTROLS { return }
+    let name = key_name(code)
+    if code != 0 && !free_letter(code) {
+        c.config.key_error = "$name in use"
+        return
+    }
+    c.sort_code = code
+    c.config.key_taken = false
+    c.suggest_key = false
+    c.press = .None
+    c.config.capture = false
+    c.config.key_error = ""
+    marrow.Save.cfg_set("sort_key", name)
+}
+
+priv fn capture_letter(mut c: Client, ev: marrow.RawInputEvent) needs { marrow.Input, marrow.Save } {
+    if ev.code == marrow.KEY_ESCAPE.to_i32() {
+        c.config.capture = false
+        c.config.key_error = ""
+    } else if ev.mods != 0 || marrow.Input.key_down(marrow.KEY_F3) {
+        c.config.key_error = "No modifiers"
+    } else if ev.code == marrow.KEY_BACKSPACE.to_i32() || ev.code == marrow.KEY_DELETE.to_i32() {
+        choose_letter(mut c, 0)
+    } else if ev.code < 0 || !sort_letter(ev.code.to_u32()) || scan_code(ev.code.to_u32()) != ev.native_code {
+        c.config.key_error = "Choose A-Z (skip W/S)"
+    } else if ev.action_mask != 0 {
+        let name = key_name(ev.code.to_u32())
+        c.config.key_error = "$name in use"
+    } else {
+        choose_letter(mut c, ev.code.to_u32())
+    }
+}
+
+@derive(Copy)
+priv struct NativeControl {
+    index: u32
+    key: marrow.KeybindInfo
+}
+
+priv fn native_control() -> Option<NativeControl> needs { marrow.Input } {
+    let id = item_hash("key.inventory-tweaks.sort")
+    let count = marrow.Input.keybind_count()
+    let page = [marrow.keybind_info_empty(); 16]
+    let start = 0u32
+    while start < count {
+        let n = marrow.Input.keybinds(start, mut page)
+        if n == 0 || n > 16 || n > count - start { return .None }
+        for i in 0u32..n {
+            let key = page[i.to_u64()]
+            if key.id_hash != id { continue }
+            if (key.flags & marrow.KEYBIND_FLAG_MOD) == 0 ||
+                (key.flags & (marrow.KEYBIND_FLAG_UNBOUND | marrow.KEYBIND_FLAG_CONFLICT)) != 0 { return .None }
+            return .Some(NativeControl { index: start + i, key })
+        }
+        start += n
+    }
+    .None
+}
+
+priv fn matches_control(key: marrow.KeybindInfo, ev: marrow.RawInputEvent) -> bool {
+    let kind = if key.key_type == marrow.KEY_TYPE_MOUSE { marrow.RAW_INPUT_MOUSE_BTN } else { marrow.RAW_INPUT_KEY }
+    ev.kind == kind && ev.native_code == key.key_code && ev.mods.to_u16() == key.mod_mask
+}
+
+// Witness the actual key-down and its original screen. A press made in a
+// text box must not turn into a sort if that screen closes before the tick.
+priv fn sort_press(mut c: Client, ev: marrow.RawInputEvent)
+    needs { marrow.Input, marrow.Ui, marrow.WorldRead } {
+    if !c.loaded || ev.action_mask != 0 || !marrow.Input.window_focused() || marrow.Input.key_down(marrow.KEY_F3) {
+        return
+    }
+    let revision = marrow.Input.keybinds_revision()
+    if revision == 0 { return }
+    if NATIVE_CONTROLS {
+        if c.native_revision != revision {
+            c.native_revision = revision
+            c.native_key = native_control()
+        }
+        let .Some(row) = c.native_key else { return }
+        if !matches_control(row.key, ev) { return }
+    } else {
+        let code = if c.suggest_key { marrow.KEY_K } else { c.sort_code }
+        if code == 0 || ev.code != code.to_i32() || ev.native_code != scan_code(code)
+            || ev.mods != 0 || marrow.Input.mods_mask() != 0 || !free_letter(code) { return }
+    }
+    let .Some(s) = current_session(false) else { return }
+    if c.suggest_key {
+        c.suggest_key = false
+        notice("Choose a sort key in Inventory Tweaks settings (...)")
+        return
+    }
+    c.press = .Some(SortPress { session: s, revision, mods: ev.mods })
+}
+
+priv fn sort_key(mut c: Client) needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Data, marrow.Save } {
+    let .Some(p) = c.press else { return }
+    let bind = item_hash("inventory-tweaks:sort")
+    let held = if NATIVE_CONTROLS { marrow.Input.keybind_down(bind) } else { marrow.Input.key_down(c.sort_code) }
+    if (NATIVE_CONTROLS && p.since == 0 && !marrow.Input.keybind_just_pressed(bind))
+        || (!held && p.since != 0) || !marrow.Input.window_focused() || marrow.Input.key_down(marrow.KEY_F3)
+        || marrow.Input.mods_mask() != p.mods || p.revision != marrow.Input.keybinds_revision()
+        || current_session(false) != .Some(p.session) {
+        c.press = .None
+        return
+    }
+    let now = marrow.Core.monotonic_ns()
+    if p.since == 0 {
+        let n = number_down()
+        if n > 0 && n <= c.profiles.sets.len() { switch_profile(mut c, n - 1u64) }
+    } else if now >= p.since + 1_000_000_000u64 {
+        let index = (c.selected + 1u64) % c.profiles.sets.len()
+        switch_profile(mut c, index)
+    } else { return }
+    c.press = if held && c.profiles.sets.len() > 1 { .Some(SortPress { since: now, ..p }) } else { .None }
+    request_sort(mut c, false, .Default, -1)
+}

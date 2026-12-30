@@ -28,7 +28,11 @@ priv struct Client {
     run: Option<Run> = .None
     pickup: Option<Pickup> = .None
     refill: Refill = Refill {}
-    held_since: u64 = 0
+    sort_code: u32 = 0
+    suggest_key: bool = false
+    press: Option<SortPress> = .None
+    native_key: Option<NativeControl> = .None
+    native_revision: u64 = 0
     last_middle: u64 = 0
     last_screen: u64 = 0
     cycle: SortMode = .Default
@@ -56,6 +60,11 @@ priv fn configure(mut c: Client) needs { marrow.Core, marrow.Save } {
         pickup: enabled("pickup", false), equip: enabled("equip", false),
         shortcuts: enabled("shortcuts", true), middle: enabled("middle", true),
         buttons: enabled("buttons", true), sound: enabled("sound", true)
+    }
+    if !NATIVE_CONTROLS {
+        let key = marrow.Save.cfg_get("sort_key", "")
+        c.sort_code = read_letter(key)
+        c.suggest_key = key.is_empty()
     }
     c.client_sort = false
     c.mouse_tweaks = false
@@ -115,33 +124,6 @@ priv fn read_keys(ev: marrow.ScreenMouseEvent) -> Keys needs { marrow.Input } {
     }
 }
 
-priv fn sort_key(mut c: Client) needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Data, marrow.Save } {
-    let bind = item_hash("inventory-tweaks:sort")
-    let pressed = marrow.Input.keybind_just_pressed(bind)
-    let held = marrow.Input.keybind_down(bind)
-    if !held && !pressed {
-        c.held_since = 0
-        return
-    }
-    if marrow.Ui.gui_screen_open() {
-        let .Some(m) = marrow.Ui.menu_info() else { return }
-        let .Some(s) = marrow.Ui.menu_screen_info() else { return }
-        if classify(m, s) is .None || !clean_screen(s) { return }
-    }
-    let now = marrow.Core.monotonic_ns()
-    if pressed {
-        let n = number_down()
-        if n > 0 && n <= c.profiles.sets.len() { switch_profile(mut c, n - 1u64) }
-        c.held_since = now
-        request_sort(mut c, false, .Default, -1)
-    } else if c.profiles.sets.len() > 1 && c.held_since > 0 && now >= c.held_since + 1_000_000_000u64 {
-        let index = (c.selected + 1u64) % c.profiles.sets.len()
-        switch_profile(mut c, index)
-        c.held_since = now
-        request_sort(mut c, false, .Default, -1)
-    }
-}
-
 // Idle work is limited to the selected slot. Reading the rest of the
 // inventory requires a witnessed use/attack followed by depletion or wear.
 priv fn auto_refill(mut c: Client) needs { marrow.Input, marrow.WorldRead, marrow.Ui, marrow.MenuWrite } {
@@ -187,7 +169,8 @@ priv fn tick(mut c: Client) needs { marrow.Core, marrow.Input, marrow.WorldRead,
         c.run = .None
         c.pickup = .None
         c.refill = Refill {}
-        c.held_since = 0
+        c.press = .None
+        c.native_revision = 0
         c.last_screen = 0
         c.vanilla_gen = 0
         c.consumed = -1
@@ -199,7 +182,7 @@ priv fn tick(mut c: Client) needs { marrow.Core, marrow.Input, marrow.WorldRead,
     if !marrow.world_identity_is_connected(world) {
         c.run = .None
         c.pickup = .None
-        c.held_since = 0
+        c.press = .None
         c.refill = Refill {}
         return
     }
@@ -208,7 +191,7 @@ priv fn tick(mut c: Client) needs { marrow.Core, marrow.Input, marrow.WorldRead,
         c.run = .None
         c.pickup = .None
         c.refill = Refill {}
-        c.held_since = 0
+        c.press = .None
         return
     }
     sort_key(mut c)
@@ -276,6 +259,7 @@ priv fn screen_mouse(mut c: Client, ev: marrow.ScreenMouseEvent)
     c.pickup = .None
     c.refill = Refill {}
     c.consumed = -1
+    c.press = .None
     if (ev.flags & marrow.SCREEN_MOUSE_FLAG_CONSUMED) != 0 || ev.button < 0 || ev.button > 2 { return }
     let .Some(m) = marrow.Ui.menu_info() else { return }
     let .Some(s) = marrow.Ui.menu_screen_info() else { return }

@@ -59,9 +59,9 @@ Use Linux, Bash, GNU sed, Python 3, Blood 0.0.26, the matching Blood C compiler 
 SEEDS=16384 tests/verify.sh
 ```
 
-The script builds in temporary directories and does not edit the installed SDK. It checks strict wiring, sandbox permissions, release build, side-checked release fuse, packaged assets and lint. It runs 19 pure tests on the VM and native engine, then three native properties at the requested seed count. The default is 1,024 per property. These include an independent cursor-and-click interpreter and repeat-sort stability checks. Three pure adapter guards run on the VM. All six adapter tests, including SimHost, run natively.
+The script builds in temporary directories and does not edit the installed SDK. It checks strict wiring, sandbox permissions, release build, side-checked release fuse, both controls variants and lint. It runs 19 pure tests on the VM and native engine, then three native properties at the requested seed count. The default is 1,024 per property. These include an independent cursor-and-click interpreter and repeat-sort stability checks. Four pure adapter guards run on the VM. All ten portable adapter tests, including SimHost, run natively. A separate native test uses the staged Controls variant and checks the physical press, modifier and focus guards.
 
-SimHost cases exercise stale mirrors, timeout, disconnect, screen replacement, nonempty cursor, exact placement denial, changed contents, ghost slots, different capacities and mixed-pack lifecycle callbacks. Both Marrow versions passed the build and test sequence with 16,384 seeds per property.
+SimHost cases exercise stale mirrors, timeout, disconnect, screen replacement, nonempty cursor, exact placement denial, changed contents, ghost slots, different capacities and mixed-pack lifecycle callbacks. The key checks cover an absent catalog, a second page of controls, keyboard and mouse code spaces, live conflicts, failed resets, focus, modifiers, text fields and interrupted presses. Both Marrow versions passed the build and test sequence with 16,384 seeds per property.
 
 ## Game checks
 
@@ -70,28 +70,28 @@ Use a configured `marrow-fleet` with Minecraft 26.4.1. These scenarios issue com
 ```sh
 mkdir -p build
 python3 tests/multiplayer.py >build/basic.json
-marrow-fleet run --hosts "$FLEET_HOST" --marrow-runtime 0.3.25 --kind multiplayer --timeout 420 \
+marrow-fleet run --hosts "$FLEET_HOST" --schedule queue --marrow-runtime 0.3.26 --kind multiplayer --timeout 420 \
     --client-mod mod --vanilla-server --mp-width 960 --mp-height 600 \
     --client Tester=build/basic.json --out-dir build/basic
 python3 tests/check_multiplayer.py build/basic
 ```
 
-The checker expects exactly one job. The basic test slows the server to 5 TPS and verifies the hotbar and chest on the server, restores 20 TPS, transfers exactly one stone, protects a carried stack and reconnects. It then interrupts a 27-stack transfer by closing the menu and a second one by disconnecting. The checker compares all item totals and stable snapshots after both interruptions. It also checks raw console and game logs across the joins. It fails if timing misses either interruption window.
+The checker expects exactly one job. The basic test selects K through the inventory settings, slows the server to 5 TPS and verifies the hotbar and chest on the server, restores 20 TPS, transfers exactly one stone, protects a carried stack and verifies another player sort after reconnect. It then interrupts a 27-stack transfer by closing the menu and a second one by disconnecting. The checker compares all item totals and stable snapshots after both interruptions. It also checks raw console and game logs across the joins. It fails if timing misses either interruption window.
 
-For two more vanilla-server runs, generate a scenario with `--profiles` or `--refill` and substitute its path and output directory in the fleet command. Both have their own in-game assertions and do not use the basic test's postprocessor.
+For additional vanilla-server runs, generate a scenario with `--profiles`, `--refill` or `--bindings`. Substitute its path and output directory in the fleet command and give the checker the corresponding `--mode profiles`, `--mode refill` or `--mode bindings` option. See [the compatibility checks](COMPATIBILITY.md) for the separate server pack and the optional native build.
 
-* **Profiles** enters a nested item tree and two profiles in the native editors. Apples move between A9 and C9, the pick stays in D1 and coal stays frozen at A4. This tests the number chord, a held R and persisted settings after reconnect.
+* **Profiles** enters a nested item tree and two profiles in the native editors. Apples move between A9 and C9, the pick stays in D1 and coal stays frozen at A4. This tests a custom J binding, the number chord, a held key and persisted settings after reconnect.
 * **Refill** places the last dirt, breaks a pick and tests drop and offhand swap exclusions. It enables repair-friendly refill in settings and checks the selected tool on the server at five and four remaining uses.
 
 For coexistence, stage one disposable pack with this mod and the unmodified release sources of [ClientSort v0.0.2](https://github.com/MarrowMC/clientsort/tree/9b2f50f974764fe2ad8bdf218a43e294fa1b8d9a) and [Mouse Tweaks v0.0.2](https://github.com/MarrowMC/mousetweaks/tree/58adabf54f8ec9c93d334c7fa8853b48dec75939). Each mod needs its own directory with a root `marrow.blood`. Use one pack argument so the three mods run together.
 
 ```sh
 python3 tests/multiplayer.py --peers >build/peers.json
-marrow-fleet run --hosts "$FLEET_HOST" --marrow-runtime 0.3.25 --kind multiplayer --timeout 420 \
+marrow-fleet run --hosts "$FLEET_HOST" --schedule queue --marrow-runtime 0.3.26 --kind multiplayer --timeout 420 \
     --mod build/pack --mp-width 960 --mp-height 600 \
     --client Tester=build/peers.json --out-dir build/peers
 python3 tests/check_multiplayer.py build/peers
-marrow-fleet run --hosts "$FLEET_HOST" --marrow-runtime 0.3.25 --kind server --timeout 420 \
+marrow-fleet run --hosts "$FLEET_HOST" --schedule queue --marrow-runtime 0.3.26 --kind server --timeout 420 \
     --mod build/pack --server-cmd reload --server-cmd "save-all flush" \
     --stage1-expect-log "Reloading!" --stage1-expect-log "Saved the game" \
     --restart --restart-cmd list --restart-expect-log "players online" \
@@ -99,7 +99,20 @@ marrow-fleet run --hosts "$FLEET_HOST" --marrow-runtime 0.3.25 --kind server --t
     --out-dir build/restart
 ```
 
-## Results on Minecraft 26.4.1
+## 0.1.1 compatibility results on Minecraft 26.4.1
+
+These checks used Marrow 0.3.26 on the client. The separate server pack contained only Crops Love Rain 0.1.1. The vanilla server ran without Marrow.
+
+| Client and server | Observations |
+| --- | --- |
+| Published 0.1.0 client, separate server pack | The client reported zero active mods after joining and again after reconnecting. R left the two dirt stacks separate. |
+| Portable client, separate server pack | One client mod remained active across two reconnects. The server confirmed a second player sort after reconnecting. The binding and profile scenarios also passed. |
+| Portable client, vanilla server | The 197-step basic, 473-step binding and 199-step profile scenarios passed. These included a failed reset, chat input and a focused recipe search. |
+| Optional native client, vanilla server | The 240-step test changed the original Controls row to K and confirmed it on reconnect. The conflicting R default, Ctrl+K and key presses in chat left the stacks unchanged. Reset restored the conflict. |
+
+The binding checks changed the key in Controls on a fresh disposable client. A separate test supplied a configuration with an existing item group, a rule for cell A9, disabled auto-refill and disabled middle-click sorting. The portable key started off. After the tester chose J and reconnected, both options remained off and the server confirmed six apples in A9. The portable build cannot import an absent native binding. [Upgrade instructions and pack boundaries](COMPATIBILITY.md) describe the two builds.
+
+## Original 0.1.0 results on Minecraft 26.4.1
 
 | Check | Result |
 | --- | --- |
@@ -114,4 +127,4 @@ The captured client and server consoles and game logs were checked for traps, de
 
 In-game checks also covered a standalone integrated client, each peer independently, both peers together, editor validation and discard, crafting inputs, modifier clicks, pickup routing and empty armor slots. Screen checks used 480×300 and 320×240 logical pixels at scale 2, including long chest titles, a six-row chest and the recipe book. The native title may extend beyond its own panel. The controls move aside. With a narrow overlaid recipe book, the settings button hides until the book closes.
 
-The test worlds, screenshots, reference files, peer sources, binaries and logs are deliberately absent from this repository.
+The public gallery contains selected gameplay captures. The test worlds, private evidence, reference files, peer sources, binaries and logs are excluded.

@@ -1,0 +1,44 @@
+namespace inventory_tweaks
+
+// Run only against the staged Controls build. A native edge alone cannot
+// authorize a sort if the press began in text input or had other modifiers.
+test "native controls require the actual matching press and leave the portable preference alone" {
+    assert NATIVE_CONTROLS
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    open_chest(s)
+    marrow.sim_set_window_focused(s, true)
+    controls(s, 0, marrow.KEY_K)
+    provide { marrow.SimHost(s) } {
+        marrow.Save.cfg_set("sort_key", "J")
+        let c = empty_client()
+        configure(mut c)
+        assert c.sort_code == 0 && !c.suggest_key && sort_label(c) == "K"
+        let press = key_event(marrow.KEY_K)
+        sort_press(mut c, key_event(marrow.KEY_J))
+        sort_press(mut c, marrow.RawInputEvent { mods: marrow.MOD_CTRL, ..press })
+        assert c.press is .None
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            let screen = st.menu_screen_info ?? marrow.menu_screen_info_empty()
+            screen.flags = marrow.MENU_SCREEN_FLAG_TEXT_FOCUSED
+            st.menu_screen_info = .Some(screen)
+            marrow.sim_set_keybind(mut st, item_hash("inventory-tweaks:sort"), true)
+        })
+        sort_press(mut c, press)
+        assert c.press is .None
+        open_chest(s)
+        sort_key(mut c)
+        assert c.run is .None && accepted(s) == 0
+        sort_press(mut c, press)
+        assert c.press is .Some(_)
+        controls(s, marrow.KEY_K, marrow.KEY_K)
+        sort_key(mut c)
+        sort_press(mut c, press)
+        assert c.press is .None && c.run is .None
+        controls(s, 0, 0)
+        sort_press(mut c, press)
+        assert c.press is .None && accepted(s) == 0
+        choose_letter(mut c, marrow.KEY_R)
+        assert marrow.Save.cfg_get("sort_key", "") == "J"
+    }
+}

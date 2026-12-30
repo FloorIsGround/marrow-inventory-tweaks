@@ -9,6 +9,10 @@ priv struct Editor {
     original: str = ""
     error: str = ""
     sort_label: str = ""
+    capture: bool = false
+    key_error: str = ""
+    bind_revision: u64 = 0
+    key_taken: bool = false
     confirm: u8 = 0
     revision: u64 = 0
     focus: u64 = 0
@@ -21,6 +25,7 @@ priv fn editor() -> Editor { Editor {} }
 
 priv fn open_settings(mut c: Client) needs { marrow.Ui } {
     c.config = editor()
+    c.press = .None
     c.run = .None
     c.pickup = .None
     c.refill = Refill {}
@@ -37,18 +42,28 @@ priv fn return_to_main(mut e: Editor) {
 
 // Esc on a child page belongs to that page. Let Minecraft restore the live
 // parent on the main page, including when the server has closed the menu.
-pub fn on_input() needs { marrow.Input, marrow.Core, marrow.Ui } {
-    if !marrow.Ui.gui_screen_open() { return }
+pub fn on_input() needs { marrow.Input, marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Save } {
     let .Some(ev) = marrow.Input.raw_event() else { return }
-    if ev.kind != marrow.RAW_INPUT_KEY { return }
-    if marrow.Ui.gui_screen_id() != SCREEN.to_u32() {
-        container_key(ev)
+    let keyboard = ev.kind == marrow.RAW_INPUT_KEY
+    if !keyboard && (!NATIVE_CONTROLS || ev.kind != marrow.RAW_INPUT_MOUSE_BTN) { return }
+    let gui = marrow.Ui.gui_screen_open()
+    if !gui || marrow.Ui.gui_screen_id() != SCREEN.to_u32() {
+        if gui && keyboard { container_key(ev) }
+        if ev.action != marrow.RAW_INPUT_ACTION_PRESS || (gui && marrow.Ui.menu_info() is .None) { return }
+        if !NATIVE_CONTROLS && (ev.code < 0 || !sort_letter(ev.code.to_u32())) { return }
+        if gui && !keyboard && ev.code <= 2 { return }
+        let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
+        defer marrow.state_release(move lease)
+        sort_press(mut lease.value, ev)
         return
     }
-    if ev.action != marrow.RAW_INPUT_ACTION_PRESS || ev.code != marrow.KEY_ESCAPE.to_i32() { return }
+    if !keyboard || ev.action != marrow.RAW_INPUT_ACTION_PRESS { return }
     let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
     defer marrow.state_release(move lease)
-    if !(lease.value.config.page is .Main) {
+    if lease.value.config.capture && lease.value.config.page is .Main {
+        marrow.Core.cancel_event()
+        capture_letter(mut lease.value, ev)
+    } else if ev.code == marrow.KEY_ESCAPE.to_i32() && !(lease.value.config.page is .Main) {
         marrow.Core.cancel_event()
         return_to_main(mut lease.value.config)
     }
@@ -69,9 +84,10 @@ priv fn centered(id: str, text: str, w: f32, y: f32, color: u32) needs { marrow.
     label(id, text, 4.0f32, y, w - 8.0f32, true, color)
 }
 
-priv fn button(mut e: Editor, id: str, text: str, x: f32, y: f32, width: f32, enabled: bool, hint: str)
+priv fn button(mut e: Editor, id: str, text: str, x: f32, y: f32, width: f32, available: bool, hint: str)
     -> bool needs { marrow.Ui } {
     let r = marrow.rect(x, y, width, 20.0f32)
+    let enabled = available && (!e.capture || id == "bind")
     let m = marrow.Ui.sense_ex(id, .Button, text, 0.0f32, false, enabled, r)
     if enabled { e.index += 1u64 }
     let focused = enabled && e.focus != 0 && e.focus == e.index
@@ -102,6 +118,32 @@ priv fn toggle(mut e: Editor, key: str, name: str, value: bool, x: f32, y: f32, 
     value
 }
 
+priv fn binding_buttons(mut c: Client, x: f32, y: f32, width: f32) needs { marrow.Input, marrow.Ui, marrow.Save } {
+    let revision = marrow.Input.keybinds_revision()
+    if revision != c.config.bind_revision {
+        c.config.bind_revision = revision
+        c.config.key_taken = c.sort_code != 0 && !free_letter(c.sort_code)
+    }
+    let name = key_name(c.sort_code)
+    let text = if c.config.capture && !c.config.key_error.is_empty() { c.config.key_error.clone() }
+        else if c.config.capture { "Press A-Z..." }
+        else if c.config.key_taken { "$name in use" }
+        else { "Sort key: $name" }
+    if button(mut c.config, "bind", text, x, y, width - 46.0f32, true,
+        "Pick a free letter. Esc cancels. Backspace clears.") {
+        c.config.capture = !c.config.capture
+        c.config.key_error = ""
+        c.config.focus = 0
+    }
+    // A refused reset must keep the saved letter visible.
+    let reset = if !c.config.capture && !c.config.key_error.is_empty() { c.config.key_error.clone() }
+        else if c.sort_code == 0 { "Use K" } else { "Reset" }
+    if button(mut c.config, "reset-key", reset, x + width - 43.0f32, y, 43.0f32, true,
+        "Use K if it is free. Minecraft Controls stay unchanged.") {
+        choose_letter(mut c, marrow.KEY_K)
+    }
+}
+
 priv fn main_buttons(mut c: Client, w: f32, h: f32, top: f32) needs { marrow.Ui, marrow.Save, marrow.Input } {
     let small = w < 320.0f32 || h < 240.0f32
     let center = (w * 0.5f32).to_i32().to_f32()
@@ -120,19 +162,21 @@ priv fn main_buttons(mut c: Client, w: f32, h: f32, top: f32) needs { marrow.Ui,
         right = wide
         half = width
         let area = marrow.rect(0.0f32, 34.0f32, w, h - 62.0f32)
-        y = area.y - marrow.Ui.scroll_offset("options", area, 192.0f32, area.h, 24.0f32)
-        y2 = y + 48.0f32
-        y3 = y + 120.0f32
+        let extra = if NATIVE_CONTROLS { 0.0f32 } else { 24.0f32 }
+        y = area.y - marrow.Ui.scroll_offset("options", area, 192.0f32 + extra, area.h, 24.0f32)
+        y2 = y + 48.0f32 + extra
+        y3 = y + 120.0f32 + extra
         marrow.Ui.push_clip(area)
     }
     c.prefs.repair = toggle(mut c.config, "repair", "Repair-friendly refill", c.prefs.repair, left, y, half, false,
         "Swap tools below five uses when auto-refill is on.")
     if button(mut c.config, "more", "More options...", left, y + 24.0f32, half, true, "") { c.config.page = .More }
+    if !NATIVE_CONTROLS { binding_buttons(mut c, left, y + 48.0f32, half) }
     c.prefs.shortcuts = toggle(mut c.config, "shortcuts", "Shortcuts", c.prefs.shortcuts, right, y2, half - 20.0f32,
         false, "Use modified clicks to move items between sections.")
     if button(mut c.config, "keys", "?", right + half - 20.0f32, y2, 20.0f32, true, "Show shortcuts") {
         c.config.page = .Keys
-        c.config.sort_label = sort_label()
+        c.config.sort_label = sort_label(c)
     }
     c.prefs.refill = toggle(mut c.config, "refill", "Auto-refill", c.prefs.refill, right, y2 + 24.0f32, half, false,
         "Replace a used-up stack or broken tool from your inventory.")
@@ -185,14 +229,15 @@ priv fn draw_settings(mut c: Client) needs { marrow.Save, marrow.Ui, marrow.Inpu
         draw_editor(mut c, w, h)
         return
     }
-    if marrow.Input.key_just_pressed(marrow.KEY_TAB) && c.config.count > 0 {
+    if !c.config.capture && marrow.Input.key_just_pressed(marrow.KEY_TAB) && c.config.count > 0 {
         if (marrow.Input.mods_mask() & marrow.MOD_SHIFT) == 0 {
             c.config.focus = c.config.focus % c.config.count + 1u64
         } else if c.config.focus <= 1 {
             c.config.focus = c.config.count
         } else { c.config.focus -= 1u64 }
     }
-    c.config.activate = marrow.Input.key_just_pressed(marrow.KEY_ENTER) || marrow.Input.key_just_pressed(marrow.KEY_SPACE)
+    c.config.activate = !c.config.capture && (marrow.Input.key_just_pressed(marrow.KEY_ENTER)
+        || marrow.Input.key_just_pressed(marrow.KEY_SPACE))
     if page is .Main | .More {
         centered("title", "Inventory and chests settings", w, 20.0f32, WHITE)
         if page is .Main { main_buttons(mut c, w, h, top) } else { more_buttons(mut c, w, h, top) }
