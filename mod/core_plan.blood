@@ -70,7 +70,7 @@ priv fn replay(mut slots: Vec<Pile>, s: Step) {
 
 priv fn transfer(mut p: Plan, src: u64, dst: u64, single: bool, swap: bool) -> bool {
     if src == dst || src >= p.after.len() || dst >= p.after.len()
-        || p.blocked[src] || p.blocked[dst] || p.steps.len() >= 192u64 { return false }
+        || p.blocked[src] || p.blocked[dst] || p.steps.len() >= 384u64 { return false }
     let a = p.after[src]
     let b = p.after[dst]
     if a.count == 0 { return false }
@@ -247,7 +247,11 @@ priv fn chest_index(vertical: bool, line: u64, offset: u64) -> u64 {
 // spills into unused cells, preserving the number and identity of all piles.
 priv fn arrange_chest(ordered: [Pile], size: u64, mode: SortMode) -> Vec<Pile> {
     let targets = Vec.filled<Pile>(size, Pile {})
-    if ordered.is_empty() || size < 9 || size % 9 != 0 || ordered.len() > size { return targets }
+    if ordered.is_empty() || size == 0 || ordered.len() > size { return targets }
+    if mode is .Default || size < 9 || size % 9 != 0 {
+        for i in 0u64..ordered.len() { targets[i] = ordered[i] }
+        return targets
+    }
     let groups = 0u64
     for i in 0u64..ordered.len() {
         if i == 0 || ordered[i].key != ordered[i - 1u64].key { groups += 1u64 }
@@ -266,9 +270,7 @@ priv fn arrange_chest(ordered: [Pile], size: u64, mode: SortMode) -> Vec<Pile> {
             group += 1u64
             within = 0
         }
-        if mode is .Default {
-            targets[i] = ordered[i]
-        } else if within < span && group / lanes < across {
+        if within < span && group / lanes < across {
             let k = chest_index(vertical, group / lanes, (group % lanes) * span + within)
             targets[k] = ordered[i]
         } else {
@@ -292,7 +294,7 @@ priv fn sort_chest(mut p: Plan, db: Catalog, tree: Tree, mode: SortMode) {
     if p.after.len() <= PLAYER { return }
     let end = p.after.len()
     let size = end - PLAYER
-    if size > 54 || size % 9 != 0 { return }
+    if size < 2 || size > 144 { return }
     for i in PLAYER..end { if p.blocked[i] { return } }
     let original = p.after.clone()
     let start = p.steps.len()

@@ -180,8 +180,11 @@ priv fn main_buttons(mut c: Client, w: f32, h: f32, top: f32) needs { marrow.Ui,
     }
     c.prefs.refill = toggle(mut c.config, "refill", "Auto-refill", c.prefs.refill, right, y2 + 24.0f32, half, false,
         "Replace a used-up stack or broken tool from your inventory.")
+    let middle_hint = if c.client_sort {
+        "Sort the section under the pointer (defaults OFF with ClientSort; toggleable)."
+    } else { "Sort the section under the pointer." }
     c.prefs.middle = toggle(mut c.config, "middle", "Middle click", c.prefs.middle, right, y2 + 48.0f32, half,
-        c.client_sort, "Sort the section under the pointer.")
+        false, middle_hint)
     if button(mut c.config, "rules", "Edit sorting rules...", wide, y3, width, true, "") { edit(mut c.config, .Rules) }
     if button(mut c.config, "tree", "Edit item tree...", wide, y3 + 24.0f32, width, true, "") { edit(mut c.config, .Tree) }
     if button(mut c.config, "help", "Help...", wide, y3 + 48.0f32, width, true, "") {
@@ -210,8 +213,11 @@ priv fn more_buttons(mut c: Client, w: f32, h: f32, top: f32) needs { marrow.Ui,
         width, false, "Sort in your inventory to fill empty armor slots.")
     c.prefs.pickup = toggle(mut c.config, "pickup", "Sort on pickup", c.prefs.pickup, right, y2, width, false,
         "Move new pickups to empty slots matching your rules.")
+    let buttons_hint = if c.client_sort {
+        "Show default, columns and rows above chest headers (defaults OFF with ClientSort; toggleable)."
+    } else { "Show default, columns and rows in chests." }
     c.prefs.buttons = toggle(mut c.config, "buttons", "Chest buttons", c.prefs.buttons, right,
-        y2 + 24.0f32, width, c.client_sort, "Show default, columns and rows in chests.")
+        y2 + 24.0f32, width, false, buttons_hint)
 }
 
 priv fn draw_settings(mut c: Client) needs { marrow.Save, marrow.Ui, marrow.Input } {

@@ -45,11 +45,12 @@ test "pickup fills a matching empty slot once and never displaces the occupant" 
     assert q.steps.len() == 1 && simulate_clicks(q)
 }
 
-test "armor selection requires an exact piece and an identified material" {
+test "armor selection ranks vanilla pieces and supports modded armor" {
     assert armor_rank("minecraft:diamond_helmet", 1) > armor_rank("minecraft:leather_helmet", 1)
     assert armor_rank("minecraft:netherite_boots", 4) > armor_rank("minecraft:iron_boots", 4)
     assert armor_rank("minecraft:iron_boots", 2) == 0
     assert armor_rank("minecraft:elytra", 2) == 0
-    assert armor_rank("other:diamond_helmet", 1) == 0
+    assert armor_rank("other:diamond_helmet", 1) == 6
+    assert armor_rank("other:mithril_chestplate", 2) == 4
     assert armor_rank("minecraft:golden_boots", 0) == 0
 }

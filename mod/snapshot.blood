@@ -43,16 +43,33 @@ priv fn chest_size(key: u64) -> u64 {
     for i in 0u64..6u64 {
         if key == item_hash(types[i]) { return (i + 1u64) * 9u64 }
     }
+    if key == item_hash("minecraft:shulker_box") { return 27u64 }
+    if key == item_hash("minecraft:generic_3x3") { return 9u64 }
+    if key == item_hash("minecraft:hopper") { return 5u64 }
     0
 }
 
-priv fn classify(m: marrow.MenuInfo, screen: marrow.MenuScreenInfo) -> Option<Area> {
+priv fn non_storage_menu(key: u64) -> bool {
+    let blocked = ["minecraft:crafting", "minecraft:furnace", "minecraft:blast_furnace",
+        "minecraft:smoker", "minecraft:anvil", "minecraft:enchantment", "minecraft:brewing_stand",
+        "minecraft:merchant", "minecraft:beacon", "minecraft:loom", "minecraft:cartography_table",
+        "minecraft:grindstone", "minecraft:stonecutter", "minecraft:smithing",
+        "minecraft:crafter_3x3", "minecraft:lectern"]
+    for id in blocked {
+        if key == item_hash(id) { return true }
+    }
+    false
+}
+
+priv fn screen_denied(m: marrow.MenuInfo, screen: marrow.MenuScreenInfo) -> bool {
     let denied = marrow.MENU_SCREEN_FLAG_DISABLE_TWEAKS | marrow.MENU_SCREEN_FLAG_DISABLE_OVERLAYS
         | marrow.MENU_SCREEN_FLAG_NON_CONTAINER | marrow.MENU_SCREEN_FLAG_MARROW_SCREEN
         | marrow.MENU_SCREEN_FLAG_CREATIVE | marrow.MENU_SCREEN_FLAG_MOUNT
-    if screen.screen_gen == 0 || screen.container_id != m.container_id || (screen.flags & denied) != 0 {
-        return .None
-    }
+    screen.screen_gen == 0 || screen.container_id != m.container_id || (screen.flags & denied) != 0
+}
+
+priv fn classify(m: marrow.MenuInfo, screen: marrow.MenuScreenInfo) -> Option<Area> {
+    if screen_denied(m, screen) { return .None }
     if m.container_id == 0 && (screen.flags & marrow.MENU_SCREEN_FLAG_INVENTORY_SCREEN) != 0
         && m.slot_count == 46 { return .Some(.Inventory) }
     if m.container_id <= 0 || m.player_slot_count != 36 { return .None }
@@ -61,29 +78,75 @@ priv fn classify(m: marrow.MenuInfo, screen: marrow.MenuScreenInfo) -> Option<Ar
     .Some(.Storage)
 }
 
+// Verify unknown/modded containers strictly from live slot metadata before
+// classifying them as sortable storage. Every container slot must belong to
+// one uniform non-player container group and accept generic item placement.
+priv fn is_modded_storage(m: marrow.MenuInfo) -> bool needs { marrow.Ui } {
+    if m.container_id <= 0 || m.player_slot_count != 36 || m.slot_count < 38 || m.slot_count > 180
+        || non_storage_menu(m.menu_type_hash) { return false }
+    let len = m.slot_count.to_u64()
+    let size = len - PLAYER
+    let meta = Vec.filled<marrow.MenuSlotMeta>(len, marrow.menu_slot_meta_empty())
+    let ext = Vec.filled<marrow.MenuSlotMetaEx>(len, marrow.menu_slot_meta_ex_empty())
+    if marrow.Ui.menu_slot_meta(mut meta.view_of_mut()).to_u64() != len
+        || marrow.Ui.menu_slot_meta_ex(mut ext.view_of_mut()).to_u64() != len { return false }
+    let other_group = ext[0].container_group
+    let own_group = ext[size].container_group
+    if other_group == 0 || own_group == 0 || own_group == other_group { return false }
+    for i in 0u64..len {
+        let logical = if i < size { PLAYER + i } else { i - size }
+        let expected_group = if i < size { other_group } else { own_group }
+        if !eligible(meta[i], ext[i], logical, .Storage) || ext[i].container_group != expected_group
+            || ext[i].target_menu_index.to_u64() != i { return false }
+    }
+    true
+}
+
+priv fn classify_menu(m: marrow.MenuInfo, screen: marrow.MenuScreenInfo) -> Option<Area> needs { marrow.Ui } {
+    if classify(m, screen) is .Some(area) { return .Some(area) }
+    if screen_denied(m, screen) || chest_size(m.menu_type_hash) != 0 { return .None }
+    if is_modded_storage(m) { .Some(.Storage) } else { .None }
+}
+
+priv fn classify_cached(mut c: Client, m: marrow.MenuInfo, screen: marrow.MenuScreenInfo) -> Option<Area>
+    needs { marrow.Ui } {
+    if c.cached_gen == screen.screen_gen && c.cached_cid == m.container_id
+        && c.cached_slots == m.slot_count && c.cached_type == m.menu_type_hash {
+        return c.cached_area
+    }
+    let area = classify_menu(m, screen)
+    c.cached_gen = screen.screen_gen
+    c.cached_cid = m.container_id
+    c.cached_slots = m.slot_count
+    c.cached_type = m.menu_type_hash
+    c.cached_area = area
+    area
+}
+
 priv fn clean_screen(screen: marrow.MenuScreenInfo) -> bool {
     let blocked = marrow.MENU_SCREEN_FLAG_QUICK_CRAFTING | marrow.MENU_SCREEN_FLAG_TEXT_FOCUSED
         | marrow.MENU_SCREEN_FLAG_HOVER_DESTROY_ITEM
     screen.carried_eq_id == 0 && (screen.flags & blocked) == 0
 }
 
-priv fn player_ok() -> bool needs { marrow.WorldRead } {
+priv fn player_ok(allow_creative: bool) -> bool needs { marrow.WorldRead } {
     let .Some(v) = marrow.WorldRead.player_vitals(0) else { return false }
-    v.health > 0.0f32 && (v.game_mode == marrow.GAME_MODE_SURVIVAL || v.game_mode == marrow.GAME_MODE_ADVENTURE)
+    v.health > 0.0f32 && (v.game_mode == marrow.GAME_MODE_SURVIVAL || v.game_mode == marrow.GAME_MODE_ADVENTURE
+        || (allow_creative && v.game_mode == marrow.GAME_MODE_CREATIVE))
 }
 
 priv fn current_session(craft: bool) -> Option<Session> needs { marrow.WorldRead, marrow.Ui } {
     let world = marrow.WorldRead.world_identity()
-    if !marrow.world_identity_is_connected(world) || !player_ok() { return .None }
+    if !marrow.world_identity_is_connected(world) { return .None }
     if !marrow.Ui.gui_screen_open() {
-        if craft || marrow.WorldRead.player_slot_get(0, 41).amount != 0 { return .None }
+        if craft || !player_ok(false) || marrow.WorldRead.player_slot_get(0, 41).amount != 0 { return .None }
         return .Some(Session { world: world.world_epoch, dimension: world.dim_epoch, container: 0,
             generation: 0, area: .Closed, size: PLAYER })
     }
     let .Some(screen) = marrow.Ui.menu_screen_info() else { return .None }
     let .Some(m) = marrow.Ui.menu_info() else { return .None }
-    let .Some(area) = classify(m, screen) else { return .None }
-    if !clean_screen(screen) || marrow.Ui.menu_carried().amount != 0 { return .None }
+    let .Some(area) = classify_menu(m, screen) else { return .None }
+    if !player_ok(area is .Storage) || !clean_screen(screen) || marrow.Ui.menu_carried().amount != 0 { return .None }
     if craft && !(area is .Inventory) { return .None }
     let count = if area is .Storage { m.slot_count.to_u64() } else if craft { 40u64 } else { PLAYER }
     .Some(Session { world: world.world_epoch, dimension: world.dim_epoch, container: m.container_id,

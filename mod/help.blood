@@ -26,7 +26,7 @@ priv fn draw_keys(c: Client, w: f32, bottom: f32) needs { marrow.Ui } {
     let key = c.config.sort_label
     let profile = if key == "Off" || key == "Conflict" || key == "Off / conflict" { "Off" } else { "1-9 + $key" }
     let empty = if narrow { "Modifier + Right click" } else { "Use right click instead of left click" }
-    let middle = if c.client_sort { "ClientSort" } else if c.prefs.middle { "Middle click" } else { "OFF" }
+    let middle = if c.prefs.middle { "Middle click" } else if c.client_sort { "OFF (ClientSort)" } else { "OFF" }
     if !c.prefs.shortcuts { centered("compat", "Modified clicks are off", w, 5.0f32, NOTE) }
     else if c.mouse_tweaks { centered("compat", "Mouse Tweaks handles Shift drags and scrolling", w, 5.0f32, NOTE) }
     let names = ["Move one stack", "", "", "Move one item", "Move all of the same type", "Move everything",
@@ -50,9 +50,9 @@ priv fn draw_help(c: Client, w: f32, bottom: f32) needs { marrow.Ui, marrow.Inpu
     let width = std.num.min(w - 40.0f32, 400.0f32)
     let x = ((w - width) * 0.5f32).to_i32().to_f32()
     let area = marrow.rect(x, 44.0f32, width, bottom - 60.0f32)
-    let chest = if c.client_sort { "In a chest, use ClientSort's sort buttons." }
-        else if c.prefs.buttons { "In a chest, Z sorts, II groups in columns and = in rows." }
+    let chest = if c.prefs.buttons { "In a chest, Z sorts, II groups in columns and = in rows." }
         else if c.prefs.middle { "Middle click inside a chest to sort its contents." }
+        else if c.client_sort { "Chest buttons and middle click default off with ClientSort; enable in settings if desired." }
         else { "Turn on chest buttons or middle click to sort chests." }
     let quick = if NATIVE_CONTROLS { "Resolve key conflicts in Minecraft Controls before sorting." }
         else { "Choose a free letter in settings. Try K if R is in use." }
@@ -75,7 +75,7 @@ priv fn draw_help(c: Client, w: f32, bottom: f32) needs { marrow.Ui, marrow.Inpu
         "Use the last item or break a tool with a spare in your bag.",
         "Repair-friendly refill swaps tools below five uses.",
         "Other mods",
-        "ClientSort takes the chest controls and middle click.",
+        "ClientSort detected: chest buttons & middle click default off (toggleable).",
         "Mouse Tweaks keeps drags, Shift moves and wheel gestures.",
         "Unofficial port of Inventory Tweaks 1.63"
     ]

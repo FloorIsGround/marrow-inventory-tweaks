@@ -235,3 +235,29 @@ test "random full and sparse inventories conserve components across every prefix
     plan_shortcut(mut q, start, actions[seed % 4u64], .Auto, tape.pick(2) == 1)
     assert simulate_clicks(q)
 }
+
+test "non-9-wide hoppers and large modded chests sort cleanly" {
+    let db = make_db()
+    let prof = parse_rules("D LOCKED").sets[0]
+    let hopper = Vec.filled<Pile>(PLAYER + 5u64, Pile {})
+    hopper[PLAYER + 1u64] = pile(1, 3)
+    hopper[PLAYER + 4u64] = pile(1, 4)
+    hopper[PLAYER + 3u64] = pile(2, 1)
+    let hp = plan_for(move hopper, prof)
+    sort_chest(mut hp, db, new_tree(), .Default)
+    assert simulate_clicks(hp)
+    assert hp.after[PLAYER].count == 7 || hp.after[PLAYER + 1u64].count == 7
+
+    let big = Vec.filled<Pile>(PLAYER + 81u64, Pile {})
+    big[PLAYER + 80u64] = pile(1, 10)
+    big[PLAYER + 40u64] = pile(1, 12)
+    big[PLAYER + 10u64] = pile(2, 5)
+    let bp = plan_for(move big, prof)
+    sort_chest(mut bp, db, new_tree(), .Columns)
+    assert simulate_clicks(bp)
+    let total_k1 = 0u32
+    for i in PLAYER..(PLAYER + 81u64) {
+        if bp.after[i].key == 1 { total_k1 += bp.after[i].count }
+    }
+    assert total_k1 == 22
+}

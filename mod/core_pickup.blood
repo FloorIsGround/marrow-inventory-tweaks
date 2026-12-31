@@ -38,13 +38,24 @@ priv fn route_pickup(mut p: Plan, src: u64, profile: Profile, db: Catalog, tree:
 }
 
 priv fn armor_rank(id: str, piece: u8) -> u32 {
-    if !id.starts_with("minecraft:") || piece == 0 || piece > 4 { return 0 }
+    if piece == 0 || piece > 4 { return 0 }
     let types = ["helmet", "chestplate", "leggings", "boots"]
     let suffix = types[piece.to_u64() - 1u64]
     let kinds = ["leather", "golden", "chainmail", "copper", "iron", "diamond", "netherite"]
-    for i in 0u64..kinds.len() {
-        let kind = kinds[i]
-        if id == "minecraft:${kind}_$suffix" { return i.to_u32() + 1u32 }
+    if id.starts_with("minecraft:") {
+        for i in 0u64..kinds.len() {
+            let kind = kinds[i]
+            if id == "minecraft:${kind}_$suffix" { return i.to_u32() + 1u32 }
+        }
+        return 0
     }
-    0
+    let colon = id.find(":") ?? 0u64
+    if colon == 0 || colon + 1u64 >= id.len() { return 0 }
+    let path = id[(colon + 1u64)..]
+    for i in 0u64..kinds.len() {
+        if path.contains(kinds[i]) { return i.to_u32() + 1u32 }
+    }
+    if path.contains("gold") { return 2u32 }
+    if path.contains("chain") { return 3u32 }
+    4u32
 }

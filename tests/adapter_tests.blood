@@ -205,6 +205,109 @@ test "classic header follows shifted panels and yields three buttons to ClientSo
     assert b.first == 3 && b.x == 389.0f32 && b.y == 72.0f32
     let d = layout(72.0f32, 9.0f32, 176.0f32, 320.0f32, true, true, true, false)
     assert d.first == 3 && d.x == 60.0f32 && d.y == 14.0f32
+    let above = layout(152.0f32, 66.0f32, 176.0f32, 480.0f32, true, true, true, false)
+    assert above.first == 0 && above.y == 54.0f32
     let wide = layout(152.0f32, 66.0f32, 176.0f32, 480.0f32, true, true, false, true)
     assert wide.first == 0 && wide.y == 54.0f32
+}
+
+priv fn open_custom_storage(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, menu_id: str,
+    storage_slots: u64, game_mode: u8, bad_section: bool) {
+    let world = marrow.world_identity_empty()
+    world.world_id[0] = 1
+    world.world_epoch = 17
+    world.dim_epoch = 3
+    world.source = marrow.WORLD_SOURCE_REMOTE_VANILLA
+    marrow.sim_set_world_identity(s, world)
+    let vitals = marrow.player_vitals_empty()
+    vitals.health = 20.0f32
+    vitals.game_mode = game_mode
+    marrow.sim_set_player_vitals(s, 0, .Some(vitals))
+    marrow.sim_set_active_state_domain(s, marrow.STATE_DOMAIN_CLIENT)
+    let screen = marrow.menu_screen_info_empty()
+    screen.container_id = 5
+    screen.screen_gen = 41
+    screen.left_pos = 152
+    screen.top_pos = 66
+    screen.image_width = 176
+    screen.image_height = 168
+    let total = storage_slots + PLAYER
+    let contents = Vec.filled<marrow.StackHandle>(total, marrow.stack_handle_empty())
+    let meta = Vec.filled<marrow.MenuSlotMeta>(total, marrow.menu_slot_meta_empty())
+    let extra = Vec.filled<marrow.MenuSlotMetaEx>(total, marrow.menu_slot_meta_ex_empty())
+    for j in 0u64..total {
+        let player = j >= storage_slots
+        let index = if player { inv_slot(j - storage_slots) } else { j.to_u16() }
+        let section = if !player {
+            if bad_section && j == 0 { marrow.MENU_SLOT_SECTION_INPUT } else { marrow.MENU_SLOT_SECTION_CONTAINER }
+        } else if j < storage_slots + BELT { marrow.MENU_SLOT_SECTION_INVENTORY }
+        else { marrow.MENU_SLOT_SECTION_HOTBAR }
+        let flags = marrow.MENU_SLOT_FLAG_ACTIVE | marrow.MENU_SLOT_FLAG_MAY_PICKUP
+        if player { flags = flags | marrow.MENU_SLOT_FLAG_PLAYER_INV }
+        meta[j].flags = flags
+        meta[j].section = section
+        meta[j].max_stack = 64
+        meta[j].w = 18
+        meta[j].h = 18
+        meta[j].container_slot = index
+        extra[j].target_menu_index = j.to_u16()
+        extra[j].container_group = if player { 2u16 } else { 1u16 }
+        extra[j].slot_cap = 64
+        extra[j].container_slot = index
+        extra[j].flags_ex = marrow.MENU_SLOT_EX_MAY_PLACE_GENERIC
+    }
+    contents[0].key.bits = item_hash("minecraft:stone")
+    contents[0].amount = 5
+    meta[0].eq_id = 7
+    meta[0].stack_max_stack = 64
+    marrow.sim_set_menu(s, item_hash(menu_id), 5, 10, 36, contents.view_of(), marrow.stack_handle_empty(), [])
+    marrow.sim_set_menu_screen_meta(s, screen, meta.view_of())
+    marrow.sim_set_menu_item_details(s, 0, marrow.sim_item_details_new(64, 0, 0, 0, 0, "Stone", "", [], [], "", "", []))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        marrow.sim_set_menu_slot_meta_ex(mut st, extra.view_of())
+    })
+}
+
+test "shulker boxes, hoppers, modded storage and creative chests are supported while machines fail closed" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    open_custom_storage(s, "minecraft:shulker_box", 27, marrow.GAME_MODE_SURVIVAL, false)
+    provide { marrow.SimHost(s) } {
+        assert snapshot(false) is .Some(_)
+    }
+    open_custom_storage(s, "minecraft:hopper", 5, marrow.GAME_MODE_SURVIVAL, false)
+    provide { marrow.SimHost(s) } {
+        assert snapshot(false) is .Some(_)
+    }
+    open_custom_storage(s, "ironchests:diamond_chest", 81, marrow.GAME_MODE_SURVIVAL, false)
+    provide { marrow.SimHost(s) } {
+        assert snapshot(false) is .Some(_)
+    }
+    open_custom_storage(s, "ironchests:diamond_chest", 81, marrow.GAME_MODE_CREATIVE, false)
+    provide { marrow.SimHost(s) } {
+        assert snapshot(false) is .Some(_)
+    }
+    open_custom_storage(s, "custom:crusher", 9, marrow.GAME_MODE_SURVIVAL, true)
+    provide { marrow.SimHost(s) } {
+        assert snapshot(false) is .None
+    }
+}
+
+test "ClientSort defaults middle click and buttons off when unset but allows explicit player opt-in" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    open_chest(s)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        let _ = st.screen_meta.mod_ids.insert(0u32, "clientsort")
+    })
+    provide { marrow.SimHost(s) } {
+        let c = empty_client()
+        configure(mut c)
+        assert c.client_sort && !c.prefs.middle && !c.prefs.buttons
+        marrow.Save.cfg_set("middle", "true")
+        marrow.Save.cfg_set("buttons", "true")
+        let opt_in = empty_client()
+        configure(mut opt_in)
+        assert opt_in.client_sort && opt_in.prefs.middle && opt_in.prefs.buttons
+    }
 }

@@ -39,6 +39,11 @@ priv struct Client {
     consumed: i32 = -1
     vanilla_number: u64 = 0
     vanilla_gen: u64 = 0
+    cached_gen: u64 = 0
+    cached_cid: i32 = -1
+    cached_slots: u32 = 0
+    cached_type: u64 = 0
+    cached_area: Option<Area> = .None
     invalid: bool = false
     config: Editor
 }
@@ -52,20 +57,15 @@ priv fn enabled(key: str, fallback: bool) -> bool needs { marrow.Save } {
     raw == "true" || raw == "1" || raw == "on"
 }
 
+priv fn enabled_opt(key: str, fallback: bool) -> bool needs { marrow.Save } {
+    let raw = marrow.Save.cfg_get(key, "")
+    if raw.is_empty() { return fallback }
+    raw == "true" || raw == "1" || raw == "on"
+}
+
 priv fn configure(mut c: Client) needs { marrow.Core, marrow.Save } {
     if c.loaded { return }
     c.loaded = true
-    c.prefs = Prefs {
-        refill: enabled("refill", true), repair: enabled("repair", false),
-        pickup: enabled("pickup", false), equip: enabled("equip", false),
-        shortcuts: enabled("shortcuts", true), middle: enabled("middle", true),
-        buttons: enabled("buttons", true), sound: enabled("sound", true)
-    }
-    if !NATIVE_CONTROLS {
-        let key = marrow.Save.cfg_get("sort_key", "")
-        c.sort_code = read_letter(key)
-        c.suggest_key = key.is_empty()
-    }
     c.client_sort = false
     c.mouse_tweaks = false
     let ids: [u8; 64] = [0u8; 64]
@@ -75,6 +75,19 @@ priv fn configure(mut c: Client) needs { marrow.Core, marrow.Save } {
         let id = std.text.from_utf8_slice(ids[0u64..len.to_u64()]) ?? ""
         if id == "clientsort" || id == "client-sort" { c.client_sort = true }
         if id == "mousetweaks" || id == "mouse-tweaks" { c.mouse_tweaks = true }
+    }
+    c.prefs = Prefs {
+        refill: enabled("refill", true), repair: enabled("repair", false),
+        pickup: enabled("pickup", false), equip: enabled("equip", false),
+        shortcuts: enabled("shortcuts", true),
+        middle: enabled_opt("middle", !c.client_sort),
+        buttons: enabled_opt("buttons", !c.client_sort),
+        sound: enabled("sound", true)
+    }
+    if !NATIVE_CONTROLS {
+        let key = marrow.Save.cfg_get("sort_key", "")
+        c.sort_code = read_letter(key)
+        c.suggest_key = key.is_empty()
     }
     let book = parse_rules(marrow.Save.cfg_get("rules", DEFAULT_RULES))
     let tree = parse_tree(marrow.Save.cfg_get("tree", ""))
@@ -127,7 +140,7 @@ priv fn read_keys(ev: marrow.ScreenMouseEvent) -> Keys needs { marrow.Input } {
 // Idle work is limited to the selected slot. Reading the rest of the
 // inventory requires a witnessed use/attack followed by depletion or wear.
 priv fn auto_refill(mut c: Client) needs { marrow.Input, marrow.WorldRead, marrow.Ui, marrow.MenuWrite } {
-    if !c.prefs.refill || marrow.Ui.gui_screen_open() || !player_ok() ||
+    if !c.prefs.refill || marrow.Ui.gui_screen_open() || !player_ok(false) ||
         marrow.Input.action_down(marrow.ACTION_DROP) || marrow.Input.action_just_pressed(marrow.ACTION_DROP) ||
         marrow.Input.action_down(marrow.ACTION_SWAP_HANDS) || marrow.Input.action_just_pressed(marrow.ACTION_SWAP_HANDS) {
         c.refill = Refill {}
@@ -174,6 +187,8 @@ priv fn tick(mut c: Client) needs { marrow.Core, marrow.Input, marrow.WorldRead,
         c.last_screen = 0
         c.vanilla_gen = 0
         c.consumed = -1
+        c.cached_gen = 0
+        c.cached_area = .None
         c.epoch = world.world_epoch
         c.dimension = world.dim_epoch
         c.loaded = false
@@ -221,9 +236,9 @@ priv fn container_key(ev: marrow.RawInputEvent) needs { marrow.Core, marrow.Ui }
     if ev.code != marrow.KEY_SPACE.to_i32() && !number { return }
     let .Some(m) = marrow.Ui.menu_info() else { return }
     let .Some(s) = marrow.Ui.menu_screen_info() else { return }
-    if classify(m, s) is .None { return }
     let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
     defer marrow.state_release(move lease)
+    if classify_cached(mut lease.value, m, s) is .None { return }
     if number { lease.value.vanilla_gen = 0 }
     if ev.action == marrow.RAW_INPUT_ACTION_RELEASE || !lease.value.prefs.shortcuts
         || !clean_screen(s) { return }
@@ -263,9 +278,9 @@ priv fn screen_mouse(mut c: Client, ev: marrow.ScreenMouseEvent)
     if (ev.flags & marrow.SCREEN_MOUSE_FLAG_CONSUMED) != 0 || ev.button < 0 || ev.button > 2 { return }
     let .Some(m) = marrow.Ui.menu_info() else { return }
     let .Some(s) = marrow.Ui.menu_screen_info() else { return }
-    let .Some(area) = classify(m, s) else { return }
+    let .Some(area) = classify_cached(mut c, m, s) else { return }
     configure(mut c)
-    let header = header_layout(c, s, area)
+    let header = header_layout(c, m, s, area)
     let target = hit_button(header, ev.x.to_f32(), ev.y.to_f32())
     if s.carried_eq_id != 0 || marrow.Ui.menu_carried().amount != 0 {
         // An exterior settings button would otherwise be a vanilla outside
@@ -292,21 +307,24 @@ priv fn screen_mouse(mut c: Client, ev: marrow.ScreenMouseEvent)
     }
     if s.hovered_slot < 0 { return }
     if ev.button == 2 {
-        if c.client_sort || !c.prefs.middle { return }
+        if !c.prefs.middle { return }
         let storage = area is .Storage && s.hovered_slot.to_u32() < m.slot_count - 36u32
         let craft = area is .Inventory && s.hovered_slot >= 1 && s.hovered_slot <= 4
         if area is .Inventory && !craft && (s.hovered_slot < 9 || s.hovered_slot > 44) { return }
+        let mode = SortMode.Default
         if storage {
+            let storage_slots = m.slot_count.to_u64() - PLAYER
+            let grid9 = storage_slots >= 9u64 && storage_slots % 9u64 == 0u64
             let now = marrow.Core.monotonic_ns()
-            if s.screen_gen != c.last_screen || now > c.last_middle + 1_000_000_000u64 {
+            if !grid9 || s.screen_gen != c.last_screen || now > c.last_middle + 1_000_000_000u64 {
                 c.cycle = .Default
             } else {
                 c.cycle = match c.cycle { .Default => .Columns, .Columns => .Rows, .Rows => .Default }
             }
             c.last_screen = s.screen_gen
             c.last_middle = now
+            mode = c.cycle
         }
-        let mode = c.cycle
         request_sort(mut c, storage, mode, if craft { s.hovered_slot } else { -1i32 })
         c.consumed = ev.button
         marrow.Core.cancel_event()
@@ -336,7 +354,7 @@ pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Save, marrow.Input } {
     let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
     defer marrow.state_release(move lease)
     configure(mut lease.value)
-    if config { draw_settings(mut lease.value) } else { draw_header(lease.value) }
+    if config { draw_settings(mut lease.value) } else { draw_header(mut lease.value) }
 }
 
 // Both lifecycle callbacks may be delivered by a mixed dedicated pack.

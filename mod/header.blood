@@ -9,7 +9,7 @@ priv struct Header {
 
 priv fn layout(left: f32, top: f32, width: f32, viewport: f32, storage: bool, trio: bool,
     outside: bool, wide_title: bool) -> Header {
-    let first = if storage && trio && !outside { 0i32 } else { 3i32 }
+    let first = if storage && trio { 0i32 } else { 3i32 }
     let x = left + width - (if storage { 17.0f32 } else { 16.0f32 })
     let y = top + 5.0f32
     if outside || wide_title {
@@ -28,11 +28,14 @@ priv fn layout(left: f32, top: f32, width: f32, viewport: f32, storage: bool, tr
     Header { x, y, first }
 }
 
-priv fn header_layout(c: Client, s: marrow.MenuScreenInfo, area: Area) -> Header needs { marrow.Ui } {
+priv fn header_layout(c: Client, m: marrow.MenuInfo, s: marrow.MenuScreenInfo, area: Area) -> Header needs { marrow.Ui } {
     let (w, _) = marrow.Ui.viewport()
     if area is .Inventory && (s.flags & marrow.MENU_SCREEN_FLAG_RECIPE_BOOK_OPEN) != 0 && w < 379.0f32 {
         return Header { x: 0.0f32, y: 0.0f32, first: 4 }
     }
+    let grid9 = area is .Storage && m.slot_count > 36u32 && (m.slot_count - 36u32) >= 9u32
+        && (m.slot_count - 36u32) % 9u32 == 0u32
+    let show_trio = c.prefs.buttons && grid9
     let wide = false
     if area is .Storage && !c.client_sort {
         let buf: [u8; 256] = [0u8; 256]
@@ -40,11 +43,11 @@ priv fn header_layout(c: Client, s: marrow.MenuScreenInfo, area: Area) -> Header
         if len > 256 { wide = true } else if len > 0 {
             let title = std.text.from_utf8_slice(buf[0u64..len.to_u64()]) ?? ""
             wide = marrow.Ui.measure_text(title, 0, 1.0f32, 0) >
-                (if c.prefs.buttons { 111.0f32 } else { 147.0f32 })
+                (if show_trio { 111.0f32 } else { 147.0f32 })
         }
     }
     layout(s.left_pos.to_f32(), s.top_pos.to_f32(), s.image_width.to_f32(), w, area is .Storage,
-        c.prefs.buttons, c.client_sort, wide)
+        show_trio, c.client_sort, wide)
 }
 
 priv fn hit_button(group: Header, x: f32, y: f32) -> i32 {
@@ -80,11 +83,11 @@ priv fn glyph(x: f32, y: f32, index: i32, color: u32) needs { marrow.Ui } {
     }
 }
 
-priv fn draw_header(c: Client) needs { marrow.Ui, marrow.Input } {
+priv fn draw_header(mut c: Client) needs { marrow.Ui, marrow.Input } {
     let .Some(m) = marrow.Ui.menu_info() else { return }
     let .Some(s) = marrow.Ui.menu_screen_info() else { return }
-    let .Some(area) = classify(m, s) else { return }
-    let group = header_layout(c, s, area)
+    let .Some(area) = classify_cached(mut c, m, s) else { return }
+    let group = header_layout(c, m, s, area)
     let (mx, my) = marrow.Input.mouse_pos()
     let over = if clean_screen(s) { hit_button(group, mx, my) } else { -1i32 }
     let labels = ["Default sorting", "Sort in columns", "Sort in rows", "Inventory settings"]
