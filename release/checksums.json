@@ -2,11 +2,11 @@
   "layers": [
     {
       "kind": "code",
-      "file": "inventory-tweaks-0.1.1.marrow",
-      "blake3": "f868d6875b1f2eff9d39a040ff1f5dc17a29642e1dfceccd9ee3082752a55c2a",
-      "size": 37612,
+      "file": "inventory-tweaks-0.1.2.marrow",
+      "blake3": "4d87fa26412491b02f2129588361faaefc0a1f5eef58bdf94d2068e21ebdcad9",
+      "size": 38765,
       "entries": 18,
-      "sha256": "2f26471fd652ad0073ced1b8e511fe533aaca1ba95fee7b4803282dd4a81cb10"
+      "sha256": "122df821843942687d999869e799ff1037c739a35c0dd6be8fffd36db5978094"
     }
   ],
   "gameplay_sha256": {
