@@ -46,22 +46,52 @@ priv fn queue(mut client: Client, s: Session, move plan: Plan, equip: bool) need
     feedback(client.prefs.sound)
 }
 
-// The host answers mayPlace for the *live source stack*. Recheck both
-// directions of an exchange and the return path for a partial transfer.
-priv fn permitted(s: Session, step: Step, slots: [Pile]) -> bool needs { marrow.Ui } {
+// Marrow's MMA1 ring and per-tick drain allow 256 actions per tick
+// (`MENU_MAX_PENDING_ACTIONS` / `MENU_MAX_ACTIONS_PER_TICK`). Cap each batch
+// at 36 clicks (12 exchanges, 18 moves/merges, or 36 hotbar swaps) so a full
+// 27-slot chest finishes in 1-3 ticks and a 54-slot chest in 2-5 ticks while
+// leaving >7x headroom in the queue and staying gentle on multiplayer servers.
+priv const MAX_CLICKS_PER_TICK: u64 = 36u64
+
+priv fn step_clicks(step: Step) -> u64 {
+    if step.gesture is .Hotbar { return 1u64 }
+    if step.return_rest { 3u64 } else { 2u64 }
+}
+
+priv fn replay_origin(mut origin: Vec<u64>, slots: [Pile], step: Step) {
+    if step.gesture is .Merge | .Single {
+        if slots[step.dst].count == 0 {
+            origin[step.dst] = origin[step.src]
+        }
+    } else {
+        let tmp = origin[step.src]
+        origin[step.src] = origin[step.dst]
+        origin[step.dst] = tmp
+    }
+}
+
+// The host answers mayPlace for the *live source stack* at the start of the
+// tick before queued MMA1 clicks drain. Track each predicted stack's live
+// origin slot so dependent steps still query mayPlace against the exact live
+// stack being moved, swapped back, or returned on a partial transfer.
+priv fn permitted(s: Session, step: Step, slots: [Pile], origin: [u64]) -> bool needs { marrow.Ui } {
     if step.src >= s.size || step.dst >= s.size || step.src == step.dst { return false }
+    if slots[step.src].count == 0 { return false }
     if s.area is .Closed { return step.src < PLAYER && step.dst < PLAYER }
     let a = menu_index(s, step.src).to_u32()
     let b = menu_index(s, step.dst).to_u32()
-    if !marrow.Ui.menu_slot_may_place(b, a) { return false }
+    let live_a = menu_index(s, origin[step.src]).to_u32()
+    if !marrow.Ui.menu_slot_may_place(b, live_a) { return false }
     if step.gesture is .Exchange | .Hotbar && slots[step.dst].count > 0 {
-        return marrow.Ui.menu_slot_may_place(a, b)
+        let live_b = menu_index(s, origin[step.dst]).to_u32()
+        return marrow.Ui.menu_slot_may_place(a, live_b)
     }
-    !step.return_rest || marrow.Ui.menu_slot_may_place(a, a)
+    !step.return_rest || marrow.Ui.menu_slot_may_place(a, live_a)
 }
 
 // Never repeat a rejected step or perform a compensating click on an unknown
-// cursor. The next batch needs the exact predicted piles and the same menu.
+// cursor. Each tick batch emits only complete cursor-closing steps up to
+// MAX_CLICKS_PER_TICK and re-verifies the live snapshot before the next batch.
 priv fn advance(mut client: Client) needs { marrow.Core, marrow.Ui, marrow.MenuWrite, marrow.WorldRead } {
     let .Some(r) = std.mem.replace(mut client.run, .None) else { return }
     if marrow.Core.monotonic_ns() > r.deadline { return }
@@ -71,18 +101,21 @@ priv fn advance(mut client: Client) needs { marrow.Core, marrow.Ui, marrow.MenuW
         if r.equip { equip_empty(client, r.session, now.contents) }
         return
     }
-    let stop = std.num.min(r.steps.len(), r.next + 3u64)
-    for k in r.next..stop {
-        let step = r.steps[k]
-        // Later steps that depend on an earlier click must wait for a new
-        // snapshot. This also bounds native calls on a busy client.
-        if r.expected[step.src] != now.contents[step.src] || r.expected[step.dst] != now.contents[step.dst] { break }
-        if !permitted(r.session, step, now.contents) { return }
+    let origin = Vec.with_capacity<u64>(r.session.size)
+    for i in 0u64..r.session.size { origin.push(i) }
+    let clicks = 0u64
+    while r.next < r.steps.len() {
+        let step = r.steps[r.next]
+        let cost = step_clicks(step)
+        if clicks > 0u64 && clicks + cost > MAX_CLICKS_PER_TICK { break }
+        if !permitted(r.session, step, r.expected, origin) { return }
         if !emit(r.session, step) {
             notice("Inventory Tweaks stopped. Check your cursor.")
             return
         }
+        replay_origin(mut origin, r.expected, step)
         replay(mut r.expected, step)
+        clicks += cost
         r.next += 1u64
     }
     if r.equip || r.next < r.steps.len() { client.run = .Some(move r) }

@@ -323,16 +323,61 @@ priv fn sort_chest(mut p: Plan, db: Catalog, tree: Tree, mode: SortMode) {
     // exchange them. Fill the full-stack destinations first, so any surplus
     // comes back to the source before we place the partial stacks.
     let done = Vec.filled<bool>(end, false)
+    for i in 0u64..size {
+        let dst = i + PLAYER
+        let want = targets[i]
+        if want.count > 0 && p.after[dst] == want { done[dst] = true }
+    }
     for full in [true, false] {
+        // Fill empty target slots first (2-click Place instead of 3-click Exchange),
+        // preferring sources occupying another target slot to cascade empty cells.
+        let progress = true
+        while progress {
+            progress = false
+            for i in 0u64..size {
+                let dst = i + PLAYER
+                let want = targets[i]
+                if done[dst] || want.count == 0 || (want.count == want.limit) != full
+                    || p.after[dst].count != 0 { continue }
+                let pick = end
+                for src in PLAYER..end {
+                    if !done[src] && p.after[src] == want {
+                        pick = src
+                        if targets[src - PLAYER].count > 0 { break }
+                    }
+                }
+                if pick != end {
+                    let _ = transfer(mut p, pick, dst, false, true)
+                    if p.after[dst] != want {
+                        p.steps.truncate(start)
+                        p.after = move original
+                        return
+                    }
+                    done[dst] = true
+                    progress = true
+                }
+            }
+        }
+        // Resolve remaining occupied destinations, preferring direct 2-cycles.
         for i in 0u64..size {
             let dst = i + PLAYER
             let want = targets[i]
-            if want.count == 0 || (want.count == want.limit) != full { continue }
+            if done[dst] || want.count == 0 || (want.count == want.limit) != full { continue }
             if p.after[dst] != want {
+                let pick = end
                 for src in PLAYER..end {
                     if !done[src] && p.after[src] == want {
-                        let _ = transfer(mut p, src, dst, false, true)
-                        break
+                        if pick == end { pick = src }
+                        if targets[src - PLAYER] == p.after[dst] {
+                            pick = src
+                            break
+                        }
+                    }
+                }
+                if pick != end {
+                    let _ = transfer(mut p, pick, dst, false, true)
+                    if targets[pick - PLAYER].count > 0 && p.after[pick] == targets[pick - PLAYER] {
+                        done[pick] = true
                     }
                 }
             }

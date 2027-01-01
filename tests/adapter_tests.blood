@@ -128,7 +128,7 @@ test "every unsafe slot flag, hidden screen and nonstandard container fail close
     assert classify(info,screen) is .None
 }
 
-test "simulated remote client sends only verified clicks and never retries a stale snapshot" {
+test "simulated remote client batches dependent transfers and never retries a stale snapshot" {
     let s = marrow.sim_new()
     defer marrow.sim_close(move s)
     open_chest(s)
@@ -137,16 +137,43 @@ test "simulated remote client sends only verified clicks and never retries a sta
         assert snapshot(false) is .Some(_)
         assert request_move(mut c, 0, Keys { space: true })
         advance(mut c)
-        // The other transfers target the same bag slot and require a new mirror.
-        assert accepted(s) == 2
-        assert c.run is .Some(_)
-        advance(mut c)
+        // All 4 dependent merges targeting bag slot 0 fit in one 8-click batch.
+        assert accepted(s) == 8
         assert c.run is .None
-        assert accepted(s) == 2
         std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
             assert st.menu_actions[0].kind == marrow.MENU_CLICK_PICKUP && st.menu_actions[0].slot == 0
             assert st.menu_actions[1].kind == marrow.MENU_CLICK_PICKUP && st.menu_actions[1].slot == 27
+            assert st.menu_actions[6].kind == marrow.MENU_CLICK_PICKUP && st.menu_actions[6].slot == 3
+            assert st.menu_actions[7].kind == marrow.MENU_CLICK_PICKUP && st.menu_actions[7].slot == 27
         })
+    }
+    // When a plan exceeds one tick's click budget and the host mirror does not
+    // advance, the next tick must abort cleanly without emitting extra clicks.
+    let s2 = marrow.sim_new()
+    defer marrow.sim_close(move s2)
+    open_chest(s2)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s2, |mut st: marrow.SimState| {
+        for j in 0u64..24u64 {
+            st.menu_slots[j].key.bits = item_hash("minecraft:coal")
+            st.menu_slots[j].amount = 1
+            st.menu_slot_meta[j].eq_id = 11
+            st.menu_slot_meta[j].stack_max_stack = 64
+        }
+    })
+    for i in 0u32..24u32 {
+        marrow.sim_set_menu_item_details(s2, i, marrow.sim_item_details_new(64, 0, 0, 0, 0, "Coal", "", [], [], "", "", []))
+    }
+    provide { marrow.SimHost(s2) } {
+        let c = empty_client()
+        assert request_move(mut c, 0, Keys { space: true })
+        advance(mut c)
+        // 18 two-click moves = 36 clicks fit in tick 1; 6 moves remain queued.
+        assert accepted(s2) == 36
+        assert c.run is .Some(_)
+        // Next tick sees unchanged snapshot -> aborts cleanly without retrying.
+        advance(mut c)
+        assert c.run is .None
+        assert accepted(s2) == 36
     }
 }
 
@@ -309,5 +336,229 @@ test "ClientSort defaults middle click and buttons off when unset but allows exp
         let opt_in = empty_client()
         configure(mut opt_in)
         assert opt_in.client_sort && opt_in.prefs.middle && opt_in.prefs.buttons
+    }
+}
+
+// Faithfully executes newly queued SimHost MMA1 clicks onto SimState in FIFO order,
+// mirroring Minecraft's AbstractContainerMenu.doClick for PICKUP and SWAP gestures.
+priv fn sim_drain_clicks(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, start: u64) -> u64 {
+    std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+        let end = st.menu_actions.len()
+        for k in start..end {
+            let act = st.menu_actions[k]
+            assert act.op == marrow.SIM_MENU_ACT_CLICK
+            let idx = act.slot.to_u64()
+            if act.kind == marrow.MENU_CLICK_PICKUP {
+                let carried = st.menu_carried
+                let slot = st.menu_slots[idx]
+                if carried.amount == 0 {
+                    assert slot.amount > 0
+                    st.menu_carried = slot
+                    st.menu_slots[idx] = marrow.stack_handle_empty()
+                    st.menu_slot_meta[idx].eq_id = 0
+                    st.menu_slot_meta[idx].stack_max_stack = 0
+                } else if slot.amount == 0 {
+                    let take = if act.button == 1 { 1i64 } else { carried.amount }
+                    st.menu_slots[idx] = marrow.StackHandle { amount: take, ..carried }
+                    st.menu_slot_meta[idx].eq_id = carried.key.bits
+                    st.menu_slot_meta[idx].stack_max_stack = 64
+                    let _ = st.menu_item_details.insert(idx.to_u32(),
+                        marrow.sim_item_details_new(64, 0, 0, 0, 0, "Item", "", [], [], "", "", []))
+                    st.menu_carried = if take == carried.amount { marrow.stack_handle_empty() }
+                        else { marrow.StackHandle { amount: carried.amount - take, ..carried } }
+                } else if slot.key.bits == carried.key.bits && st.menu_slot_meta[idx].eq_id == carried.key.bits {
+                    let space = 64i64 - slot.amount
+                    let want = if act.button == 1 { 1i64 } else { carried.amount }
+                    let moved = std.num.min(want, space)
+                    st.menu_slots[idx].amount += moved
+                    st.menu_carried = if moved == carried.amount { marrow.stack_handle_empty() }
+                        else { marrow.StackHandle { amount: carried.amount - moved, ..carried } }
+                } else {
+                    assert act.button == 0
+                    st.menu_slots[idx] = carried
+                    st.menu_slot_meta[idx].eq_id = carried.key.bits
+                    st.menu_slot_meta[idx].stack_max_stack = 64
+                    let _ = st.menu_item_details.insert(idx.to_u32(),
+                        marrow.sim_item_details_new(64, 0, 0, 0, 0, "Item", "", [], [], "", "", []))
+                    st.menu_carried = slot
+                }
+            } else {
+                assert act.kind == marrow.MENU_CLICK_SWAP
+                let other = st.menu_slots.len() - 9u64 + act.button.to_u64()
+                let a = st.menu_slots[idx]
+                let b = st.menu_slots[other]
+                st.menu_slots[idx] = b
+                st.menu_slots[other] = a
+                st.menu_slot_meta[idx].eq_id = if b.amount == 0 { 0u64 } else { b.key.bits }
+                st.menu_slot_meta[idx].stack_max_stack = if b.amount == 0 { 0u16 } else { 64u16 }
+                st.menu_slot_meta[other].eq_id = if a.amount == 0 { 0u64 } else { a.key.bits }
+                st.menu_slot_meta[other].stack_max_stack = if a.amount == 0 { 0u16 } else { 64u16 }
+            }
+        }
+        assert st.menu_carried.amount == 0
+        end
+    })
+}
+
+priv fn open_scrambled_chest(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, storage_slots: u64) -> Vec<u64> {
+    let menu_id = if storage_slots == 54 { "minecraft:generic_9x6" } else { "minecraft:generic_9x3" }
+    open_custom_storage(s, menu_id, storage_slots, marrow.GAME_MODE_SURVIVAL, false)
+    let names = Vec.new<str>()
+    let hashes = Vec.new<u64>()
+    for i in 0u64..storage_slots {
+        let tag = if i < 10 { "minecraft:item_0$i" } else { "minecraft:item_$i" }
+        hashes.push(item_hash(tag))
+        names.push(tag)
+    }
+    marrow.sim_set_registry_ids(s, item_hash("minecraft:item"), names.view_of())
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        // Place items in a single N-cycle so every step depends on the prior step (true worst case: N-1 exchanges).
+        for j in 0u64..storage_slots {
+            let src_idx = (j + 1u64) % storage_slots
+            let h = hashes[src_idx]
+            st.menu_slots[j].key.bits = h
+            st.menu_slots[j].amount = 64
+            st.menu_slot_meta[j].eq_id = h
+            st.menu_slot_meta[j].stack_max_stack = 64
+        }
+    })
+    for j in 0u32..storage_slots.to_u32() {
+        marrow.sim_set_menu_item_details(s, j, marrow.sim_item_details_new(64, 0, 0, 0, 0, "Item", "", [], [], "", "", []))
+    }
+    hashes
+}
+
+test "worst-case full 27-slot and 54-slot chests sort within 3 and 5 ticks with bounded batches" {
+    for storage_slots in [27u64, 54u64] {
+        let s = marrow.sim_new()
+        defer marrow.sim_close(move s)
+        let sorted_hashes = open_scrambled_chest(s, storage_slots)
+        provide { marrow.SimHost(s) } {
+            let c = empty_client()
+            request_sort(mut c, true, .Default, -1)
+            assert c.run is .Some(_)
+            let ticks = 0u64
+            let cursor = 0u64
+            while c.run is .Some(_) && ticks < 20u64 {
+                advance(mut c)
+                let next_cursor = sim_drain_clicks(s, cursor)
+                let batch = next_cursor - cursor
+                assert batch > 0u64 && batch <= MAX_CLICKS_PER_TICK
+                cursor = next_cursor
+                ticks += 1u64
+            }
+            assert c.run is .None
+            let max_ticks = if storage_slots == 27u64 { 3u64 } else { 5u64 }
+            assert ticks <= max_ticks
+            std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+                assert st.menu_carried.amount == 0
+                for j in 0u64..storage_slots {
+                    assert st.menu_slots[j].key.bits == sorted_hashes[j]
+                    assert st.menu_slots[j].amount == 64
+                }
+            })
+        }
+    }
+}
+
+test "middle-click on a chest dispatches the first batch immediately and release does not cancel" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let _ = open_scrambled_chest(s, 27u64)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        let screen = st.menu_screen_info ?? marrow.menu_screen_info_empty()
+        screen.hovered_slot = 0
+        st.menu_screen_info = .Some(screen)
+    })
+    provide { marrow.SimHost(s) } {
+        let c = empty_client()
+        let press = marrow.ScreenMouseEvent { kind: marrow.SCREEN_MOUSE_PRESS_PRE, button: 2,
+            ..marrow.screen_mouse_event_empty() }
+        screen_mouse(mut c, press)
+        // Batch 1 is emitted immediately inside screen_mouse before any client tick.
+        let first_batch = accepted(s)
+        assert first_batch > 0u64 && first_batch <= MAX_CLICKS_PER_TICK
+        assert c.run is .Some(_)
+        let release = marrow.ScreenMouseEvent { kind: marrow.SCREEN_MOUSE_RELEASE_PRE, button: 2,
+            ..marrow.screen_mouse_event_empty() }
+        screen_mouse(mut c, release)
+        assert c.run is .Some(_)
+    }
+}
+
+test "restricted slot mayPlace denial is enforced across dependent swap chains via live origin" {
+    // Live slot 0 holds a restricted item; slot 1 is empty; slot 2 denies the item from live slot 0.
+    // Step 0 moves 0 -> 1 (allowed). Step 1 moves 1 -> 2 (must query mayPlace(2, origin=0) and abort!).
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    open_custom_storage(s, "minecraft:shulker_box", 27u64, marrow.GAME_MODE_SURVIVAL, false)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.menu_ex.may_place_deny.push((2u32, 0u32))
+    })
+    provide { marrow.SimHost(s) } {
+        let .Some(snap) = snapshot(false) else { assert false; return }
+        let plan = plan_for(move snap.contents, new_profile("Default"))
+        assert transfer(mut plan, PLAYER, PLAYER + 1u64, false, true)
+        assert transfer(mut plan, PLAYER + 1u64, PLAYER + 2u64, false, true)
+        let c = empty_client()
+        queue(mut c, snap.session, move plan, false)
+        advance(mut c)
+        // Step 0 (2 clicks) ran cleanly, Step 1 was denied by live-origin mayPlace(2, 0) and aborted!
+        assert accepted(s) == 2u64
+        assert c.run is .None
+        let _ = sim_drain_clicks(s, 0u64)
+    }
+    // Reverse direction of an exchange: live slot 1 holds a restricted item, swapped with slot 0,
+    // then exchanged with slot 2 where slot 2 denies live origin 1 (not 0).
+    let s2 = marrow.sim_new()
+    defer marrow.sim_close(move s2)
+    open_custom_storage(s2, "minecraft:shulker_box", 27u64, marrow.GAME_MODE_SURVIVAL, false)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s2, |mut st: marrow.SimState| {
+        st.menu_slots[1].key.bits = item_hash("minecraft:dirt")
+        st.menu_slots[1].amount = 10
+        st.menu_slot_meta[1].eq_id = 8
+        st.menu_slot_meta[1].stack_max_stack = 64
+        st.menu_slots[2].key.bits = item_hash("minecraft:cobblestone")
+        st.menu_slots[2].amount = 12
+        st.menu_slot_meta[2].eq_id = 9
+        st.menu_slot_meta[2].stack_max_stack = 64
+        st.menu_ex.may_place_deny.push((0u32, 2u32))
+    })
+    marrow.sim_set_menu_item_details(s2, 1, marrow.sim_item_details_new(64, 0, 0, 0, 0, "Dirt", "", [], [], "", "", []))
+    marrow.sim_set_menu_item_details(s2, 2, marrow.sim_item_details_new(64, 0, 0, 0, 0, "Cobblestone", "", [], [], "", "", []))
+    provide { marrow.SimHost(s2) } {
+        let .Some(snap) = snapshot(false) else { assert false; return }
+        let plan = plan_for(move snap.contents, new_profile("Default"))
+        // Step 0 exchanges slot 0 <-> slot 1 (allowed, 3 clicks).
+        assert transfer(mut plan, PLAYER, PLAYER + 1u64, false, true)
+        // Step 1 exchanges slot 0 <-> slot 2; reverse direction places live origin 2 into slot 0 -> denied!
+        assert transfer(mut plan, PLAYER, PLAYER + 2u64, false, true)
+        let c = empty_client()
+        queue(mut c, snap.session, move plan, false)
+        advance(mut c)
+        assert accepted(s2) == 3u64
+        assert c.run is .None
+        let _ = sim_drain_clicks(s2, 0u64)
+    }
+}
+
+test "mid-sort server modification causes next tick snapshot check to abort safely" {
+    let s = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let _ = open_scrambled_chest(s, 54u64)
+    provide { marrow.SimHost(s) } {
+        let c = empty_client()
+        request_sort(mut c, true, .Default, -1)
+        advance(mut c)
+        let after_tick1 = sim_drain_clicks(s, 0u64)
+        assert after_tick1 > 0u64 && after_tick1 <= MAX_CLICKS_PER_TICK
+        assert c.run is .Some(_)
+        // Simulate another player or server editing a chest slot between tick 1 and tick 2.
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            st.menu_slots[53].amount = 17
+        })
+        advance(mut c)
+        assert c.run is .None
+        assert accepted(s) == after_tick1
     }
 }

@@ -7,7 +7,7 @@ The client mod is in [mod/](mod/). Its ID is `inventory-tweaks`. It was tested w
 <!-- release-gallery -->
 ![Default sorting merges the two stone stacks into 59 stone and the carrots into 21.](docs/media/organized.png)
 
-[Download 0.1.2](https://github.com/FloorIsGround/marrow-inventory-tweaks/releases/tag/v0.1.2) · Client only · [Release checks](release/README.md)
+[Download 0.1.3](https://github.com/FloorIsGround/marrow-inventory-tweaks/releases/tag/v0.1.3) · Client only · [Release checks](release/README.md)
 
 <details>
 <summary>More gameplay screenshots</summary>

@@ -253,7 +253,7 @@ priv fn container_key(ev: marrow.RawInputEvent) needs { marrow.Core, marrow.Ui }
 
 // Input to a vanilla container is intercepted at its cancellable press hook.
 // A release matching a consumed press is never left for vanilla's drag code.
-pub fn on_screen_mouse() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Save, marrow.Data } {
+pub fn on_screen_mouse() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Save, marrow.Data, marrow.MenuWrite } {
     let .Some(ev) = marrow.Input.screen_mouse_event() else { return }
     if ev.kind != marrow.SCREEN_MOUSE_PRESS_PRE && ev.kind != marrow.SCREEN_MOUSE_RELEASE_PRE { return }
     let .Some(lease) = marrow.state_claim_client<Client>(empty_client) else { return }
@@ -262,7 +262,7 @@ pub fn on_screen_mouse() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Wo
 }
 
 priv fn screen_mouse(mut c: Client, ev: marrow.ScreenMouseEvent)
-    needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Save, marrow.Data } {
+    needs { marrow.Core, marrow.Input, marrow.Ui, marrow.WorldRead, marrow.Save, marrow.Data, marrow.MenuWrite } {
     if ev.kind == marrow.SCREEN_MOUSE_RELEASE_PRE {
         if c.consumed == ev.button {
             c.consumed = -1
@@ -301,6 +301,7 @@ priv fn screen_mouse(mut c: Client, ev: marrow.ScreenMouseEvent)
                 c.consumed = ev.button
                 let mode = if target == 0 { SortMode.Default } else if target == 1 { SortMode.Columns } else { SortMode.Rows }
                 request_sort(mut c, true, mode, -1)
+                advance(mut c)
             }
             return
         }
@@ -326,12 +327,15 @@ priv fn screen_mouse(mut c: Client, ev: marrow.ScreenMouseEvent)
             mode = c.cycle
         }
         request_sort(mut c, storage, mode, if craft { s.hovered_slot } else { -1i32 })
+        advance(mut c)
         c.consumed = ev.button
         marrow.Core.cancel_event()
     } else if c.prefs.shortcuts {
         let keys = read_keys(ev)
         let already_moved = keys.number != 0 && c.vanilla_gen == s.screen_gen && keys.number == c.vanilla_number
-        if already_moved || request_move(mut c, s.hovered_slot, keys) {
+        let moved = !already_moved && request_move(mut c, s.hovered_slot, keys)
+        if moved { advance(mut c) }
+        if already_moved || moved {
             c.consumed = ev.button
             marrow.Core.cancel_event()
         }

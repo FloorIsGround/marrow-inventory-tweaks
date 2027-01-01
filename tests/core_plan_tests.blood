@@ -261,3 +261,32 @@ test "non-9-wide hoppers and large modded chests sort cleanly" {
     }
     assert total_k1 == 22
 }
+
+test "chest sort keeps already-placed stacks still, prefers 2-click placements and resolves 2-cycles" {
+    let db = make_db()
+    let prof = new_profile("Default")
+    let tree = new_tree()
+    // 1) Already-placed repeated stacks are never displaced when filling earlier slots.
+    let rep = Vec.filled<Pile>(PLAYER + 27u64, Pile {})
+    rep[PLAYER + 0u64] = pile(3, 64)
+    rep[PLAYER + 1u64] = pile(2, 64)
+    rep[PLAYER + 2u64] = pile(2, 64)
+    rep[PLAYER + 3u64] = pile(2, 64)
+    rep[PLAYER + 4u64] = pile(2, 64)
+    let rp = plan_for(move rep, prof)
+    sort_chest(mut rp, db, tree, .Default)
+    assert simulate_clicks(rp)
+    // Only slot 0 (dirt) and slot 4 (stone) need to swap -> 1 step (3 clicks)!
+    assert rp.steps.len() == 1u64
+    // 2) Sparse chest uses 2-click Place into empty targets rather than 3-click Exchange.
+    let sparse = Vec.filled<Pile>(PLAYER + 27u64, Pile {})
+    sparse[PLAYER + 0u64] = pile(3, 64)
+    sparse[PLAYER + 15u64] = pile(2, 64)
+    let sp = plan_for(move sparse, prof)
+    sort_chest(mut sp, db, tree, .Default)
+    assert simulate_clicks(sp)
+    assert sp.steps.len() == 2u64
+    for step in sp.steps {
+        assert step.gesture is .Place && !step.return_rest
+    }
+}
